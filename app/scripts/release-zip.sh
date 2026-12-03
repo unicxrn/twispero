@@ -39,6 +39,8 @@ need_cmd python3 sha256sum
 EVO="${REPO_ROOT}/projects/evoplayer"
 PARAM="${EVO}/sce_sys/param.json"
 need_file "${PARAM}" "projects/evoplayer/sce_sys/param.json is missing"
+python3 "${REPO_ROOT}/tools/check_videoout_metadata.py" "${PARAM}" \
+    || die "PS5 display metadata failed validation"
 
 # Name, title id and versions, all from the files that own them.
 read -r TITLE_ID CONTENT_VER < <(python3 - "${PARAM}" <<'PY'

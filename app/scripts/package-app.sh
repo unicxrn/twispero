@@ -176,6 +176,8 @@ if not lp.get(lp.get("defaultLanguage",""), {}).get("titleName","").strip():
 print(tid)
 PY
 )" || die "param.json failed validation"
+python3 "${REPO_ROOT}/tools/check_videoout_metadata.py" "${PARAM}" \
+    || die "PS5 display metadata failed validation"
 ok "title ${TITLE_ID}  (mode: ${MODE})"
 APPDIR="${APP_OUT}/${TITLE_ID}"
 

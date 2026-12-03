@@ -2,6 +2,12 @@
 
 What changed in each release of Twispero. The newest is at the top.
 
+## Unreleased
+
+### Changed
+
+- PS5 display metadata now advertises HFR with `0x40` and leaves `0x80000` unset. Community PS5 hardware observations associate `0x80040` with 1080p/120 Hz output on some displays even when the app selects 4K/59.94 Hz; the meaning of `0x80000` remains undocumented, and this change needs confirmation on affected hardware.
+
 ## 1.1.0
 
 A live picture on Home, a stream language filter and chat replies, plus fixes for a crash when closing from the PS button menu and for sound and picture going out of sync.
