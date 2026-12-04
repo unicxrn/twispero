@@ -2,6 +2,12 @@
 
 What changed in each release of Twispero. The newest is at the top.
 
+## Unreleased
+
+### Changed
+
+- Removed the undocumented `0x80000` bit from PS5 display metadata while retaining the HFR bit `0x40`. A tester reported that this stopped flickering on their PS5 connected to a 120 Hz TV.
+
 ## 1.1.0
 
 A live picture on Home, a stream language filter and chat replies, plus fixes for a crash when closing from the PS button menu and for sound and picture going out of sync.

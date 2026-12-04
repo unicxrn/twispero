@@ -130,6 +130,10 @@ docker compose run --rm ps5-dev ./scripts/release-zip.sh --source-url https://gi
 
 That builds the app and packs it as `app/output/release/PPSA99474.zip`, the same zip a release ships, and prints its sha256. The unpacked folder is `app/output/app/PPSA99474/`. Copy it to the console yourself, or set `PS5_HOST` in `.env` and run `./scripts/deploy-app.sh`, which uploads it over FTP.
 
+### Build with GitHub Actions
+
+The [Build PS5 app workflow](actions/workflows/build-ps5-app.yml) runs on pushes and pull requests to `main`, and can also be started from the Actions tab. Before building, it checks that the PS5 HFR metadata uses the expected fixed-refresh flag. A successful run publishes `PPSA99474.zip` and `SHA256SUMS` as a 30-day artifact. Download the artifact from the workflow run's summary page and verify the ZIP with `sha256sum -c SHA256SUMS` before installing it.
+
 - `./scripts/package-app.sh` builds the folder without the zip, and `./scripts/build-evoplayer.sh` only checks that everything compiles. Started from the host, both run themselves in the container.
 - Don't call `make` yourself. The Makefile doesn't list FFmpeg's own dependencies, so the scripts do the linking.
 - About shows the commit the app was built from as the build ID, with `-dirty` added when `app/projects/evoplayer` had uncommitted changes.
