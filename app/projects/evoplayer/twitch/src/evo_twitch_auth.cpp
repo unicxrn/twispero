@@ -86,6 +86,9 @@ int EVO_TWITCH_AUTH_OPEN_HOOK() noexcept;
 #ifndef EVO_TWITCH_AUTH_SAVE_RETRY_MS
 #define EVO_TWITCH_AUTH_SAVE_RETRY_MS 1000  // the first wait before saving auth.json again
 #endif
+#ifndef EVO_TWITCH_AUTH_STORAGE_WAIT_MS
+#define EVO_TWITCH_AUTH_STORAGE_WAIT_MS 10000  // from auth_start(): the sandbox should be open by then
+#endif
 
 namespace evo_twitch {
 namespace {
@@ -102,6 +105,7 @@ constexpr long long kAheadMs = 5 * 60 * 1000;          // refresh when less than
 constexpr long long kUnknownLifeMs = 60 * 60 * 1000;   // a new token whose lifetime Twitch didn't give
 constexpr unsigned long long kTokenWaitMs = 10000;     // auth_token()'s longest wait for a refresh
 constexpr unsigned long long kOpenCheckMs = 250;       // how often auth_frame() looks for the sandbox
+constexpr unsigned long long kStorageWaitMs = EVO_TWITCH_AUTH_STORAGE_WAIT_MS;
 constexpr unsigned long long kLongWaitMs = 60000;      // longest single wait on a monotonic condvar
 constexpr unsigned long long kSliceMs = 1000;          // the same on the wall-clock fallback
 constexpr int kMeTries = 3;
@@ -120,6 +124,9 @@ const char* const kErrBadAnswer = "Twitch didn't answer as expected. Try again."
 const char* const kErrExpired = "The code ran out before it was used. Try again for a new one.";
 const char* const kErrDenied = "The login was turned down on Twitch.";
 const char* const kErrNoUser = "Twitch didn't say whose account this is. Try again.";
+// The second sentence is the RmlUi screens' banner for the same case (navbar.rml).
+const char* const kErrStorage =
+    "The app can't reach its storage. Start the jailbreak payload (Lapy JB or etaHEN), then start the app again.";
 
 struct State {
   // Shared, under g_mx.
@@ -145,6 +152,8 @@ struct State {
   AuthView shown;  // what auth_view() returns
   unsigned shownSeq = 0;
   unsigned long long nextOpenCheck = 0;
+  unsigned long long startedAt = 0;  // monoMs() at auth_start()
+  bool storageNoted = false;         // the shut sandbox went into the view (once)
   bool pathSent = false;
   bool started = false;
 };
@@ -1169,13 +1178,40 @@ void goDead(State& s) noexcept {
   pull(s);
 }
 
+// The sandbox is still shut kStorageWaitMs after auth_start(): the view, if
+// still Unknown, says so (storageLocked and kErrStorage), so the login screen
+// can stop waiting. Once only; offerPath() takes it back when the sandbox opens.
+void noteStorageLocked(State& s) noexcept {
+  s.storageNoted = true;
+  bool shown = false;
+  {
+    Lock lock;
+    if (s.view.state == AuthState::Unknown) {
+      try {
+        s.view.error = kErrStorage;
+        s.view.storageLocked = true;
+        viewChanged();
+        shown = true;
+      } catch (...) {
+        s.storageNoted = false;  // out of memory: the next look tries again
+      }
+    }
+  }
+  if (shown)
+    evo_log_warn("twitch: auth: the sandbox is still shut after %llu s, the saved login can't be read",
+                 kStorageWaitMs / 1000);
+}
+
 // Hands the worker auth.json's path once the sandbox is open, looking at most
 // every kOpenCheckMs (each look is a system call).
 void offerPath(State& s) noexcept {
   const unsigned long long now = monoMs();
   if (now < s.nextOpenCheck) return;
   s.nextOpenCheck = now + kOpenCheckMs;
-  if (!sandboxOpen()) return;
+  if (!sandboxOpen()) {
+    if (!s.storageNoted && now - s.startedAt >= kStorageWaitMs) noteStorageLocked(s);
+    return;
+  }
   try {
     // evo_data_path() reuses one buffer: each result is copied out at once.
     std::string tmp = evo_data_path(kAuthTmpFile);
@@ -1184,6 +1220,11 @@ void offerPath(State& s) noexcept {
     s.path.swap(path);
     s.tmpPath.swap(tmp);
     s.pathReady = true;
+    if (s.view.storageLocked) {  // the file is read next: Unknown, and checking, again
+      s.view.storageLocked = false;
+      s.view.error.clear();
+      viewChanged();
+    }
     if (g_cv_ready) pthread_cond_signal(&g_work_cv);
   } catch (...) {
     return;  // out of memory: the next look tries again
@@ -1198,6 +1239,7 @@ void auth_start() noexcept {
     State& s = state();
     if (s.started) return;
     s.started = true;
+    s.startedAt = monoMs();
     g_main_thread = pthread_self();
     g_main_known.store(true, std::memory_order_release);
 

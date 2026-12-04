@@ -16,8 +16,9 @@
 // for the follows. A follows job can wait up to 10 s for the login service's
 // refresh (auth_token), and nothing else waits behind it.
 //
-// Paged slots (videos, clips). A first-page job is an ordinary one. A "more"
-// job carries the slot's cursor (`after`) and the list it continues (`gen`,
+// Paged slots (videos, clips). Twitch refuses next pages for now, so the
+// cursor is dropped (kNextPagesWork) and only first pages run. A first-page
+// job is an ordinary one. A "more" job carries the slot's cursor (`after`) and the list it continues (`gen`,
 // which goes up whenever a first page lands or the argument changes); it
 // lands only on that same list, appended. Both kinds of job share the slot's
 // one queue place, so a refresh replaces a next page that is still waiting.
@@ -76,8 +77,16 @@ constexpr int kSearchCategoryCount = 10;
 constexpr int kSearchChannelCount = 10;
 constexpr int kFollowedLiveCount = 100;
 constexpr int kFollowedChannelCount = 300;
-constexpr int kVideoPageCount = 30;   // a page of videos or clips (Twitch's most for one)
-constexpr int kVideoListCap = 300;    // the most a paged slot holds: ten pages
+constexpr int kVideoPageCount = 100;  // a page of videos or clips (Twitch's most for one)
+constexpr int kVideoListCap = 300;    // the most a paged slot holds: three pages
+// Since 2026-12-03 Twitch fails every request for a next page (IntegrityCheckFailed), so the
+// slots keep no cursor and the first page of 100 is the whole list. Build with
+// EVO_TWITCH_NEXT_PAGES=1 if Twitch lets cursors through again; the paging below still
+// works as it did (data_host_test.sh runs it that way).
+#ifndef EVO_TWITCH_NEXT_PAGES
+#define EVO_TWITCH_NEXT_PAGES 0
+#endif
+constexpr bool kNextPagesWork = EVO_TWITCH_NEXT_PAGES != 0;
 constexpr int kCategoryClipCount = 30;
 constexpr int kScheduleCount = 3;      // the channel page's next scheduled streams
 
@@ -670,7 +679,7 @@ void runJob(Job& job, FollowedLiveCache& cache) noexcept {
         twitch::VideoPage page =
             twitch::fetchChannelVideos(gql, login, videoType(filter), kVideoPageCount, job.after);
         job.videos = videoCards(page.cards);
-        job.nextCursor = std::move(page.nextCursor);
+        if (kNextPagesWork) job.nextCursor = std::move(page.nextCursor);
         return job.videos.size();
       });
       break;
@@ -682,7 +691,7 @@ void runJob(Job& job, FollowedLiveCache& cache) noexcept {
         twitch::ClipPage page =
             twitch::fetchChannelClips(gql, login, clipPeriod(period), kVideoPageCount, job.after);
         job.clips = clipCards(page.cards);
-        job.nextCursor = std::move(page.nextCursor);
+        if (kNextPagesWork) job.nextCursor = std::move(page.nextCursor);
         return job.clips.size();
       });
       break;

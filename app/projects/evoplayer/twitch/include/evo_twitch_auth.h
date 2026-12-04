@@ -4,8 +4,10 @@
 // One worker thread owns the login. It is the only code that ever holds the
 // refresh token, which Twitch accepts once only. It:
 //   - reads <data root>/auth.json once the sandbox is open (until then the
-//     state is Unknown), and writes it after every login and refresh, before
-//     the new token is handed out: a .tmp file, fsync, mode 0600, a rename,
+//     state is Unknown, and after 10 s the view says the storage can't be
+//     reached: AuthView::storageLocked), and writes it after every login
+//     and refresh, before the new token is handed out: a .tmp file, fsync,
+//     mode 0600, a rename,
 //     then the folder fsync'd. A failed write is retried until it works. An
 //     auth.json that can't be read is moved to auth.json.bad;
 //   - runs the device-code login: a code and a QR on screen, which the user
@@ -43,7 +45,11 @@ struct AuthView {
   twitch::QrMatrix qr;                     // when WaitingForUser: verificationUri as Twitch sent it
                                            // (it already carries the code)
   long long codeExpiresAtMs = 0;           // when WaitingForUser, on data_now_ms()'s clock
-  std::string error;                       // a plain sentence when Error
+  std::string error;                       // a plain sentence when Error, or when storageLocked
+  // While Unknown: the sandbox is still shut 10 s after auth_start(), so the
+  // saved login can't be read and no login can start; error says what to do.
+  // False again once the sandbox opens and the file is read.
+  bool storageLocked = false;
 };
 
 // Spawns the worker once and looks for auth.json; later calls do nothing.

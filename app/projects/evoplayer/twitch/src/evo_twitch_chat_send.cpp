@@ -2,13 +2,13 @@
 // evo_twitch_chat.h (chat_send, chat_take_send_notice).
 //
 //   main thread                                    send worker (1, started by the first message)
-//   chat_send(channel, text)
+//   chat_send(channel, text, reply)
 //     blank            -> nothing
 //     logged out, or kChatSendQueueMax
 //     already on their way -> the toast, at once
 //     otherwise        -> Job --queue (g_mx)------> one at a time, oldest first:
-//                                                   auth_token() (may wait for a refresh),
-//                                                   the channel's user id (cached),
+//       with the chat's mode now                    auth_token() (may wait for a refresh),
+//       (chat_room_explains())                      the channel's user id (cached),
 //                                                   POST /chat/messages;
 //                                                   a 401 for the token: reported, and
 //                                                   tried once more after the refresh
@@ -16,11 +16,15 @@
 //                                                   (success: nothing, the message
 //                                                   comes back through chat); when
 //                                                   Twitch gave no reason of its own,
-//                                                   the chat's mode, if one is on
-//                                                   (chat_room_explains())
-//   chat_take_draft()       <--draft (g_mx)------- and the failed text, kept for
+//                                                   the job's mode, if one was on
+//   chat_take_draft()       <--draft (g_mx)------- and the failed text with the line
+//                                                   it answered, kept for
 //                                                   kChatDraftKeepMs (a refusal in
 //                                                   chat_send() keeps it too)
+//
+// The mode is read when the message is queued: chat_room_explains() is main
+// thread only, and by the time the notice is taken (Application waits for the
+// toast before it) the mode may have changed or chat moved to another channel.
 //
 // Why a thread of its own and not the chat or the data worker: a send can
 // wait up to 10 s for a token refresh and then for Twitch. On the chat worker,
@@ -88,17 +92,18 @@ const char* const kWhyHeldBack = "Twitch held it back";
 const char* const kWhyNoWorker = "sending isn't available in this build";
 
 struct Job {
-  std::string channel;  // the login, lower case
-  std::string userId;   // who was logged in when it was queued
+  std::string channel;    // the login, lower case
+  std::string userId;     // who was logged in when it was queued
   std::string text;
-  std::string replyId;  // the line this answers, or ""
+  std::string replyId;    // the line this answers, or ""
+  std::string replyName;  // who wrote that line, for the draft only
+  std::string roomWhy;    // the chat's mode when it was queued (chat_room_explains()), or ""
 };
 
 // A failure for the main thread to toast.
 struct Notice {
   std::string text;     // "Message not sent: <why>"
   std::string channel;  // the login it was for
-  bool vague = false;   // Twitch dropped it without saying why: the chat's mode may tell
 };
 
 struct State {
@@ -110,6 +115,8 @@ struct State {
   bool hasDraft = false;
   std::string draftChannel;          // lower case
   std::string draftText;
+  std::string draftReplyId;          // "" when it wasn't a reply
+  std::string draftReplyName;
   unsigned long long draftAtMs = 0;  // when it went wrong, on data_now_ms()'s clock
 
   // Main thread only.
@@ -299,13 +306,28 @@ void postNotice(State& s, Notice&& notice) {
   g_notices.store(static_cast<int>(s.notices.size()), std::memory_order_release);
 }
 
-// Under g_mx: text becomes the draft for channel. Swapped in, so it can't
-// fail; text is left with the old draft.
-void keepDraft(State& s, std::string& channel, std::string& text) noexcept {
-  s.draftChannel.swap(channel);
-  s.draftText.swap(text);
+// Under g_mx: the job's text, and the line it answers, become the draft for
+// its channel. Swapped in, so it can't fail; the job is left with the old
+// draft's strings in those places.
+void keepDraft(State& s, Job& job) noexcept {
+  s.draftChannel.swap(job.channel);
+  s.draftText.swap(job.text);
+  s.draftReplyId.swap(job.replyId);
+  s.draftReplyName.swap(job.replyName);
   s.draftAtMs = data_now_ms();
   s.hasDraft = true;
+}
+
+// Under g_mx: a draft too old for any channel goes. True when there is one
+// still good.
+bool draftFresh(State& s) noexcept {
+  if (!s.hasDraft) return false;
+  if (data_now_ms() - s.draftAtMs < kChatDraftKeepMs) return true;
+  s.hasDraft = false;
+  s.draftText.clear();
+  s.draftReplyId.clear();
+  s.draftReplyName.clear();
+  return false;
 }
 
 void* worker(void* arg) noexcept {
@@ -331,14 +353,14 @@ void* worker(void* arg) noexcept {
       const bool sent = ok ? sendOne(job, ids, &reason, &vague) : false;
       if (!ok) reason = kWhyNoWorker;
       if (!sent) {
+        // Twitch didn't say why: the chat's mode when it was sent
+        // (subscribers-only, slow ...) usually does.
         Notice notice;
-        notice.text = "Message not sent: " + reason;
+        notice.text = "Message not sent: " + (vague && !job.roomWhy.empty() ? job.roomWhy : reason);
         notice.channel = job.channel;
-        notice.vague = vague;
-        std::string channel = job.channel;
         Lock lock;
         postNotice(s, std::move(notice));
-        keepDraft(s, channel, job.text);
+        keepDraft(s, job);
       }
     } catch (...) {
       // Out of memory: the message's outcome is lost, the next one is tried.
@@ -392,8 +414,8 @@ bool blank(const std::string& text) noexcept {
 
 }  // namespace
 
-const char* chat_send(const std::string& channel, const std::string& text,
-                      const std::string& replyId) noexcept {
+const char* chat_send(const std::string& channel, const std::string& text, const std::string& replyId,
+                      const std::string& replyName) noexcept {
   try {
     if (blank(text)) return nullptr;
     State& s = state();
@@ -403,6 +425,7 @@ const char* chat_send(const std::string& channel, const std::string& text,
     for (char& c : job.channel) c = lowerAscii(c);
     job.text = text;
     job.replyId = replyId;
+    if (!replyId.empty()) job.replyName = replyName;
     // One line: the IME's own keyboard can't type a line break, but a pasted
     // or phone-sent text could carry one.
     for (char& c : job.text)
@@ -417,6 +440,9 @@ const char* chat_send(const std::string& channel, const std::string& text,
       refused = kRefusedNoWorker;
     } else {
       job.userId = auth.userId;
+      // The mode the message goes out into, should Twitch drop it without a
+      // reason of its own (the chat's state is ours, main thread only).
+      chat_room_explains(job.channel, &job.roomWhy);
       Lock lock;
       if (s.queue.size() + (s.busy ? 1 : 0) >= static_cast<size_t>(kChatSendQueueMax)) {
         refused = kRefusedFull;
@@ -430,7 +456,7 @@ const char* chat_send(const std::string& channel, const std::string& text,
       evo_log_warn("twitch: chat: not sent to %s: %d messages already on their way", job.channel.c_str(),
                    kChatSendQueueMax);
     Lock lock;
-    keepDraft(s, job.channel, job.text);
+    keepDraft(s, job);
     return refused;
   } catch (...) {
     evo_log_error("twitch: chat: could not queue a message");
@@ -438,47 +464,45 @@ const char* chat_send(const std::string& channel, const std::string& text,
   }
 }
 
-bool chat_peek_draft(const std::string& channel, std::string* out) noexcept {
+bool chat_peek_draft(const std::string& channel, ChatDraft* out) noexcept {
   if (!g_state) return false;
   try {
     std::string want = channel;
     for (char& c : want) c = lowerAscii(c);
-    Lock lock;
-    State& s = *g_state;
-    if (!s.hasDraft) return false;
-    if (data_now_ms() - s.draftAtMs >= kChatDraftKeepMs) {
-      s.hasDraft = false;  // too old for any channel: dropped
-      s.draftText.clear();
-      return false;
+    ChatDraft copy;
+    {
+      Lock lock;
+      State& s = *g_state;
+      if (!draftFresh(s)) return false;
+      if (s.draftChannel != want) return false;  // kept for its own channel
+      copy.text = s.draftText;
+      copy.replyId = s.draftReplyId;
+      copy.replyName = s.draftReplyName;
     }
-    if (s.draftChannel != want) return false;  // kept for its own channel
-    *out = s.draftText;
+    std::swap(*out, copy);
     return true;
   } catch (...) {
     return false;
   }
 }
 
-bool chat_take_draft(const std::string& channel, std::string* out) noexcept {
+bool chat_take_draft(const std::string& channel, ChatDraft* out) noexcept {
   if (!g_state) return false;
   try {
     std::string want = channel;
     for (char& c : want) c = lowerAscii(c);
-    std::string text;
+    ChatDraft taken;
     {
       Lock lock;
       State& s = *g_state;
-      if (!s.hasDraft) return false;
-      if (data_now_ms() - s.draftAtMs >= kChatDraftKeepMs) {
-        s.hasDraft = false;  // too old for any channel: dropped
-        s.draftText.clear();
-        return false;
-      }
+      if (!draftFresh(s)) return false;
       if (s.draftChannel != want) return false;  // kept for its own channel
       s.hasDraft = false;
-      text.swap(s.draftText);
+      taken.text.swap(s.draftText);
+      taken.replyId.swap(s.draftReplyId);
+      taken.replyName.swap(s.draftReplyName);
     }
-    out->swap(text);
+    std::swap(*out, taken);
     return true;
   } catch (...) {
     return false;
@@ -497,10 +521,6 @@ bool chat_take_send_notice(std::string* out) noexcept {
       s.notices.erase(s.notices.begin());
       g_notices.store(static_cast<int>(s.notices.size()), std::memory_order_release);
     }
-    // Twitch didn't say why: the chat's mode (subscribers-only, slow ...)
-    // usually does.
-    std::string mode;
-    if (notice.vague && chat_room_explains(notice.channel, &mode)) notice.text = "Message not sent: " + mode;
     out->swap(notice.text);
     return true;
   } catch (...) {

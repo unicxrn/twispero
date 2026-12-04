@@ -20,8 +20,10 @@ namespace evo {
  * Full screen, with no rail.
  *
  * Entering asks for a code, once the saved login has been read (until then
- * the page says "Checking your Twitch login"). While the code is up, nothing
- * but Circle does anything: Circle drops the login and goes back. A code
+ * the page says "Checking your Twitch login"; if the sandbox is still shut
+ * 10 s after the app started, it says instead that the storage can't be
+ * reached and how to fix it, with only Circle to go back). While the code is
+ * up, nothing but Circle does anything: Circle drops the login and goes back. A code
  * that runs out is replaced with a new one by itself, as the page says ("The
  * code changes in N min"), up to kMaxRenewals times a visit: after that the
  * failure stays up for an unattended screen. After a failure Cross tries

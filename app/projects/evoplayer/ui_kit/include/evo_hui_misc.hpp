@@ -83,6 +83,7 @@ class AboutScreen
     std::string app_name_;
     std::string version_;
     std::string title_id_;
+    std::string update_note_; /* "1.3.0 is available", or "" */
     bool rail_focused_ = false;
     float age_ = 0.0f;
     /* The paragraphs, wrapped again only when the fonts change. */

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <iterator>
 #include <utility>
 
 #include "twitch/error.hpp"
@@ -45,6 +46,16 @@ const char* const kChannelQuery =
     "query Channel($login: String!) { user(login: $login) { id login displayName description "
     "profileImageURL(width: 150) followers { totalCount } stream { id title viewersCount "
     "createdAt language freeformTags { name } game { name } } } }";
+
+// What the channel page does without when Twitch can't fill it: such a field comes back null
+// with an error naming it (GqlClient::queryWithOptionalFields), and parseChannel reads each one
+// as optional. Never the stream itself, its id, title or viewers: a stream that failed would
+// look offline, and the launcher stops on that. All nullable in Twitch's schema (checked live
+// 2026-12-03); followers.totalCount and game.name are covered by their parents.
+const char* const kChannelOptionalFields[] = {
+    "user.description",      "user.profileImageURL",     "user.followers",  "user.stream.createdAt",
+    "user.stream.language",  "user.stream.freeformTags", "user.stream.game",
+};
 
 const char* const kScheduleQuery =
     "query Schedule($login: String!) { channel(name: $login) { schedule { segments { "
@@ -189,7 +200,8 @@ std::vector<StreamInfo> parseCategoryStreams(const nlohmann::json& data, const s
   return out;
 }
 
-// Same quirk as topStreams: streams(first: n) returns n-1 edges.
+// Same quirk as topStreams: streams(first: n) can come back a few edges short,
+// here even without a language filter (seen live 2026-12-03: 26 of 30, 9 of 10).
 std::vector<StreamInfo> categoryStreams(GqlClient& gql, const std::string& categoryName, int first,
                                         const std::string& language) {
   const int want = clampFirst(first);
@@ -277,7 +289,9 @@ ChannelInfo parseChannel(const nlohmann::json& data, const std::string& login) {
 
 ChannelInfo fetchChannel(GqlClient& gql, const std::string& login) {
   const std::string normalized = normalizeLogin(login);  // throws NotFoundError, no request
-  nlohmann::json data = gql.query(kChannelQuery, nlohmann::json{{"login", normalized}});
+  nlohmann::json data = gql.queryWithOptionalFields(
+      kChannelQuery, nlohmann::json{{"login", normalized}},
+      std::vector<std::string>(std::begin(kChannelOptionalFields), std::end(kChannelOptionalFields)));
   return parseChannel(data, normalized);
 }
 

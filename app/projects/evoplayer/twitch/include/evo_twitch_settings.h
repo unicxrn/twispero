@@ -3,8 +3,8 @@
 //
 // This is the only settings file: the Twitch choices (default quality, chat,
 // its text size, third-party emotes, live notifications) and the app's own
-// (keyboard, navigation sounds, controller light, debug overlay). EVO's
-// SettingsService reads and writes it through here.
+// (keyboard, navigation sounds, controller light, debug overlay, the update
+// check). EVO's SettingsService reads and writes it through here.
 //
 // The data root is /data/ps5twitch once the app has lifted its sandbox
 // (evo_jailbreak_is_open()), which can take a few seconds after boot. Until
@@ -18,9 +18,16 @@ namespace evo_twitch {
 
 const twitch::AppSettings& settings() noexcept;
 
-// Keeps `s` for this run and writes it (to a .tmp file, then rename). False
-// when the file could not be written (always, before the sandbox opens); the
-// change still holds until the app closes.
+// True once the file has been read (or found missing or broken): from then
+// on settings() holds the user's own choices, not just the defaults. Tries
+// the read first when it is due, like settings().
+bool settings_read() noexcept;
+
+// Keeps `s` for this run and writes it (a .tmp file flushed to the disk, then
+// a rename; evo_twitch_file.h). False when the file could not be written
+// (always, before the sandbox opens), with the old file left as it was; the
+// change still holds until the app closes, and the next save writes it. A
+// failure is logged once until a save works again.
 bool save_settings(const twitch::AppSettings& s) noexcept;
 
 // Change one setting for this run without writing the file;
@@ -37,6 +44,7 @@ void set_chat_text_size(twitch::ChatTextSize size) noexcept;
 void set_third_party_emotes(bool on) noexcept;
 void set_live_notifications(bool on) noexcept;
 void set_home_preview(bool on) noexcept;
+void set_check_for_updates(bool on) noexcept;
 void set_browse_language(const std::string& code) noexcept;  // not a listed code: ""
 // The language after `code` in the Browse list ("" is "All languages"), the
 // one before it, and the words for the toast and the page ("German").

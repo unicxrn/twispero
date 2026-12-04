@@ -14,21 +14,35 @@ namespace evo_twitch {
 
 // A playback source is a Twitch stream: the launcher names the provider
 // "twitch" and puts the login in the item id (evo_twitch_launcher.cpp). Only
-// a live stream has chat, so only it is one of these.
+// a live stream has live chat, so only it is one of these.
 inline bool is_twitch_source(const std::string& provider, const std::string& item_id) noexcept {
   return provider == "twitch" && !item_id.empty();
 }
 
 // A Twitch past broadcast, highlight, upload or clip: the launcher names the
-// provider "twitch-vod" or "twitch-clip" (the id or slug in the item id). No
-// chat, the whole screen, a timeline.
+// provider "twitch-vod" or "twitch-clip" (the id or slug in the item id). A
+// timeline instead of live chat.
 inline bool is_twitch_video_source(const std::string& provider, const std::string& item_id) noexcept {
   return (provider == "twitch-vod" || provider == "twitch-clip") && !item_id.empty();
 }
 
-// Off while no Twitch stream plays; otherwise the mode in the settings.
-inline twitch::ChatMode chat_mode_drawn(bool twitchPlaying) noexcept {
-  return twitchPlaying ? settings().chatMode : twitch::ChatMode::Off;
+// A Twitch past broadcast, highlight or upload, not a clip: its chat is
+// replayed beside it (evo_twitch_replay.h), unless it is still being recorded
+// (`live`, the player's isLiveSource()): then the playhead doesn't say where
+// in the broadcast it is.
+inline bool is_twitch_replay_source(const std::string& provider, const std::string& item_id, bool live) noexcept {
+  return provider == "twitch-vod" && !item_id.empty() && !live;
+}
+
+// The source has a chat panel: a live stream's chat, or a video's replay.
+inline bool has_chat_panel(const std::string& provider, const std::string& item_id, bool live) noexcept {
+  return is_twitch_source(provider, item_id) || is_twitch_replay_source(provider, item_id, live);
+}
+
+// Off while nothing with a chat panel plays; otherwise the mode in the
+// settings.
+inline twitch::ChatMode chat_mode_drawn(bool chatPanel) noexcept {
+  return chatPanel ? settings().chatMode : twitch::ChatMode::Off;
 }
 
 // Where the video goes in that mode, as fractions of the screen: the box left

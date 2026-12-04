@@ -33,9 +33,11 @@ class EvoHttpClient final : public twitch::HttpClient {
     const bool post = request.method == "POST";
     if (!post && request.method != "GET") throw twitch::NetworkError("unsupported HTTP method");
 
-    // evo_net writes Host, User-Agent, Accept and Connection itself, and for a
-    // POST also Content-Length, plus "Content-Type: application/json" unless
-    // the request names its own type (a form POST does).
+    // evo_net writes Host, User-Agent, Accept and Connection itself (the
+    // User-Agent only when the request has none: the update check's does),
+    // and for a POST also Content-Length, plus "Content-Type:
+    // application/json" unless the request names its own type (a form POST
+    // does).
     std::vector<std::string> lines;
     lines.reserve(request.headers.size());
     for (const auto& h : request.headers) lines.push_back(h.first + ": " + h.second);

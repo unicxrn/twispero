@@ -189,6 +189,8 @@ void TwitchFollowingScreen::set(const evo_hui_twitch_following_params_t &p)
     cursor_ = std::clamp(p.cursor, 0, std::max(0, card_count() - 1));
     rail_focused_ = p.rail_focused != 0;
     scope_missing_ = p.scope_missing != 0;
+    if (p.login_error && login_error_ != p.login_error)
+        login_error_ = p.login_error;
     starting_ = str(p.starting_login);
 
     /* "3 live · 42 channels", once both lists are in. */
@@ -237,6 +239,8 @@ TwitchFollowingScreen::Body TwitchFollowingScreen::body() const
 {
     if (login_state_ == EVO_HUI_TWITCH_FOLLOWING_LOGGED_OUT)
         return Body::logged_out;
+    if (login_state_ == EVO_HUI_TWITCH_FOLLOWING_NO_STORAGE)
+        return Body::no_storage;
     if (card_count() > 0 || live_loading() || channels_loading())
         return Body::grids;
     if (live_status_ == EVO_HUI_TWITCH_ERROR || channels_status_ == EVO_HUI_TWITCH_ERROR)
@@ -527,6 +531,28 @@ void TwitchFollowingScreen::draw(DrawList &list, const Context &ctx) const
     {
         draw_message_mark(list, ctx, kMarkY, in);
         draw_twitch_message(list, ctx, kMessage, "You don't follow any channels yet", "to refresh", in, false);
+    }
+    else if (what == Body::no_storage)
+    {
+        /* The login service's own sentence, as the login page shows it:
+         * there is nothing to press, so no hint under it. */
+        if (error_fonts_ != &ctx.fonts || error_for_ != login_error_)
+        {
+            error_fonts_ = &ctx.fonts;
+            error_for_ = login_error_;
+            error_lines_ = fit_lines(ctx.fonts.regular,
+                                     login_error_.empty() ? std::string("Your login can't be read.") : login_error_,
+                                     30, 1000, 3);
+        }
+        draw_message_mark(list, ctx, kMarkY, in);
+        list.push_opacity(in);
+        float y = kMessage.y + 44.0f;
+        for (const std::string &line : error_lines_)
+        {
+            ui::text(list, ctx.fonts.regular, line, kMessage.cx(), y, 30, ctx.palette.text, Align::center);
+            y += 42.0f;
+        }
+        list.pop_opacity();
     }
     else
     {

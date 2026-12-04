@@ -33,9 +33,11 @@
  *     not followed: the 307/308 itself is the answer.
  *
  * Request headers:
- *   - Host, User-Agent, Accept and Connection are written by evo_net. A request
- *     with a body also gets Content-Length, and "Content-Type: application/json"
- *     unless a caller header starts with "Content-Type:".
+ *   - Host, User-Agent, Accept and Connection are written by evo_net, the
+ *     User-Agent ("EVOPlayer-PS5/<version>") only when no caller header that
+ *     goes out starts with "User-Agent:". A request with a body also gets
+ *     Content-Length, and "Content-Type: application/json" unless a caller
+ *     header starts with "Content-Type:".
  *
  * Chunked Transfer Decoding:
  *   - Responses with 'Transfer-Encoding: chunked' are transparently decoded in-place.

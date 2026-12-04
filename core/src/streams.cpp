@@ -44,11 +44,15 @@ std::vector<StreamInfo> parseTopStreams(const nlohmann::json& data) {
   return out;
 }
 
-// Twitch quirk (seen live, 2026-10): streams(first: n) returns n-1 edges, so
-// first: 1 gives none at all. Ask for five more than wanted, capped at 30 (the
-// most Twitch accepts), and trim the answer back to `first`.
+// Twitch quirk: streams(first: n) can come back a few edges short. Seen live on
+// 2026-12-03 only with a language filter (27 to 29 for 30, 9 for 10); without
+// one it gave exactly n every time that day (in 2026-10 it gave n-1). A
+// category's list comes back short even without a filter (categoryStreams). Ask
+// for five more than wanted, capped at 30 (the most Twitch accepts), and trim
+// back to `first`.
 std::vector<StreamInfo> topStreams(GqlClient& gql, int first, const std::string& language) {
-  const int want = first > 0 ? first : 0;
+  if (first <= 0) return {};
+  const int want = first;
   const int ask = std::min(want, 25) + 5;  // never want + 5: that overflows near INT_MAX
   // A language goes in as an enum, never as a variable: Twitch rejects a
   // string there. With none it is kTopStreamsQuery.

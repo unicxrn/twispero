@@ -12,8 +12,11 @@
 // copied on the main thread and serialized and written on a short-lived
 // worker, to a .tmp file that is flushed to the disk and then renamed over
 // the old one, so a crash or a power cut leaves the old file or the new one,
-// never half of one. A change while the last save is still being written
-// waits for it (history_frame()). The same pattern as evo_twitch_progress.h.
+// never half of one (twitch/src/evo_twitch_file.h). A change while the last
+// save is still being written waits for it (history_frame()). A save that
+// fails is not lost: the next change, history_save_now() or history_frame()
+// (after a pause of 1 s, doubling up to 30 s) writes it again. The same
+// pattern as evo_twitch_progress.h.
 //
 // Main thread only, except where it says otherwise. Nothing here throws.
 // No core headers here: the screens include this through
@@ -61,10 +64,12 @@ void history_clear_channels() noexcept;
 // way finishes first (up to 3 s). True when the file was written.
 bool history_save_now() noexcept;
 
-// Once per frame: starts a save that waited for the writer.
+// Once per frame: starts a save that waited for the writer, and one that
+// failed once its pause is over.
 void history_frame() noexcept;
 
-// True while a write is under way or waiting. For tests.
+// True while a write is under way or waiting for the writer (not while a
+// failed one waits for its pause). For tests.
 bool history_saving() noexcept;
 
 }  // namespace evo_twitch

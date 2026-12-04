@@ -76,9 +76,12 @@ typedef struct {
     /* ---- A Twitch past broadcast, highlight, upload or clip (with `twitch`) ----
      * The channel block as for a stream, with stream_title the video's title
      * and video_meta under it after the category; the timeline as for a
-     * file; no chat keys. */
+     * file; no chat keys, but R1's (chat_mode) for a video whose chat is
+     * replayed (`chat_replay`). */
     int twitch_video;
     const char* video_meta;     /* "Past broadcast · 3 days ago", "Clip by Name · 12K views" */
+    int chat_replay;            /* the video's chat is replayed: R1's hint */
+    int chapters;               /* the video has chapters: L1's hint (kit OSD only) */
 
     /* The clip card is up (with `twitch`): Circle closes it and the card's
      * own hint says so, so the OSD's Back hint steps aside. */
@@ -323,6 +326,9 @@ typedef struct {
     const char* tagline;         /* "CINEMATIC MEDIA PLAYER FOR PLAYSTATION 5 HOMEBREW" */
     const char* themes_info;     /* unused by the app: "" */
     int         action_focused;  /* 1 if "View Changelog" button is focused, 0 if rail is focused */
+    const char* update_note;     /* "1.3.0 is available" after the version line when the update
+                                    check found a newer release; NULL or "" otherwise. Only the
+                                    kit page shows it. */
 } evo_rmlui_about_params_t;
 
 void evo_rmlui_update_about(const evo_rmlui_about_params_t* params);

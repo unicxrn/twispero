@@ -80,6 +80,28 @@ void requireM3u(const std::vector<std::string>& lines) {
   if (lines.empty() || !startsWith(lines[0], "#EXTM3U")) throw ApiError("not an M3U playlist");
 }
 
+// True when CODECS lists sound only (Twitch's audio rendition says "mp4a.40.2").
+bool audioCodecsOnly(const std::string& codecs) {
+  if (codecs.empty()) return false;
+  size_t start = 0;
+  while (start <= codecs.size()) {
+    size_t comma = codecs.find(',', start);
+    if (comma == std::string::npos) comma = codecs.size();
+    if (codecs.compare(start, 4, "mp4a") != 0) return false;
+    start = comma + 1;
+  }
+  return true;
+}
+
+// A name for a variant whose master gives it none, in Twitch's own form: "720p60",
+// "480p30", "360p" when the rate is missing, "audio_only" for sound only.
+std::string madeUpName(const Variant& v, const std::string& codecs) {
+  if (v.height <= 0 && audioCodecsOnly(codecs)) return "audio_only";
+  std::string name = std::to_string(v.height) + "p";
+  if (v.fps > 0) name += v.fps >= 45.0 ? "60" : "30";
+  return name;
+}
+
 }  // namespace
 
 bool MediaPlaylist::containsAds() const {
@@ -111,7 +133,10 @@ std::vector<Variant> parseMaster(const std::string& text) {
     auto attrs = parseAttributes(lines[i].substr(sizeof("#EXT-X-STREAM-INF:") - 1));
 
     Variant v;
+    // usher v1 names a variant with VIDEO="..." (its EXT-X-MEDIA group), usher v2 with
+    // STABLE-VARIANT-ID. v1 wins when a line has both, so the source stays "chunked".
     v.name = attrs["VIDEO"];
+    if (v.name.empty()) v.name = attrs["STABLE-VARIANT-ID"];
     v.bandwidth = parseIntOrZero(attrs["BANDWIDTH"]);
     v.fps = std::atof(attrs["FRAME-RATE"].c_str());
     const std::string& res = attrs["RESOLUTION"];
@@ -136,11 +161,18 @@ std::vector<Variant> parseMaster(const std::string& text) {
 
     if (!foundUri) continue;
 
-    if (v.name.empty()) v.name = std::to_string(v.height) + "p";
+    if (v.name.empty()) v.name = madeUpName(v, attrs["CODECS"]);
 
+    // The label: v1's EXT-X-MEDIA NAME, else v2's IVS-NAME, else the name.
     auto it = labels.find(v.name);
-    v.label = (it != labels.end() && !it->second.empty()) ? it->second : v.name;
-    v.source = (v.name == "chunked") || v.label.find("(source)") != std::string::npos;
+    if (it != labels.end() && !it->second.empty())
+      v.label = it->second;
+    else if (!attrs["IVS-NAME"].empty())
+      v.label = attrs["IVS-NAME"];
+    else
+      v.label = v.name;
+    v.source = (v.name == "chunked") || v.label.find("(source)") != std::string::npos ||
+               attrs["IVS-VARIANT-SOURCE"] == "source";
 
     out.push_back(std::move(v));
   }

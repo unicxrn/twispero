@@ -160,6 +160,16 @@ void TwitchLoginScreen::render(uint32_t* framebuffer, int width, int height) {
             p.error = v.error.c_str();
             break;
         case AuthState::Unknown:
+            if (v.storageLocked) {
+                /* The sandbox is still shut: the saved login can't be read
+                 * and no code can be asked for, so the error says what to
+                 * do. Cross can't help (no "try again"); Circle goes back,
+                 * and the screen moves on by itself if the sandbox opens. */
+                p.state = EVO_HUI_TWITCH_LOGIN_ERROR;
+                p.error = v.error.c_str();
+                p.no_retry = 1;
+                break;
+            }
             /* The saved login isn't read yet: no code has been asked for. */
             p.state = EVO_HUI_TWITCH_LOGIN_CHECKING;
             break;

@@ -23,6 +23,8 @@
 #include "twitch/auth.hpp"
 #include "twitch/browse.hpp"
 #include "twitch/chat.hpp"
+#include "twitch/chat_log.hpp"
+#include "twitch/chat_replay.hpp"
 #include "twitch/curl/curl_http.hpp"
 #include "twitch/curl/curl_websocket.hpp"
 #include "twitch/error.hpp"
@@ -53,6 +55,7 @@ int usage() {
                "  twitch-cli chat <channel>\n"
                "  twitch-cli resolve [channel]\n"
                "  twitch-cli vod <id>\n"
+               "  twitch-cli replay <video id> [from seconds] [for seconds] [speed]\n"
                "  twitch-cli clip <slug>\n"
                "  twitch-cli categories [count]\n"
                "  twitch-cli category <name> [count]\n"
@@ -435,6 +438,58 @@ int cmdVod(const std::string& videoId) {
   return 0;
 }
 
+// A video's chat replay as the app runs it (twitch::ChatReplay): a playhead that starts at
+// `from` and runs `speed` times real time for `forSeconds`, the requests it makes, and each line
+// as the playhead reaches it, through a ChatLog like the player's.
+int cmdReplay(const std::string& videoId, int from, int forSeconds, double speed) {
+  twitch::CurlHttpClient http;
+  twitch::GqlClient gql(http);
+  twitch::ChatReplay replay;
+  twitch::ChatLog log;
+  const auto t0 = std::chrono::steady_clock::now();
+  auto ms = [&] {
+    return static_cast<unsigned long long>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+  };
+  int requests = 0;
+  std::vector<twitch::VideoComment> due;
+  while (ms() < static_cast<unsigned long long>(forSeconds) * 1000ull) {
+    const double playhead = from + ms() / 1000.0 * speed;
+    replay.setPlayhead(playhead);
+    twitch::ChatReplay::Request req;
+    if (replay.nextFetch(ms(), &req)) {
+      ++requests;
+      try {
+        const twitch::VideoCommentPage page = twitch::fetchVideoComments(gql, videoId, req.offsetSeconds);
+        std::printf("[%7.2f] fetch %d: %zu comments %d..%d%s%s%s (channel %s)\n", playhead, req.offsetSeconds,
+                    page.comments.size(), page.comments.empty() ? -1 : page.comments.front().offsetSeconds,
+                    page.comments.empty() ? -1 : page.comments.back().offsetSeconds, page.more ? " more" : "",
+                    page.earlier ? " earlier" : "", page.pastEnd ? " past-end" : "", page.ownerLogin.c_str());
+        replay.onPage(req, page);
+      } catch (const twitch::TwitchError& e) {
+        std::printf("[%7.2f] fetch %d failed: %s\n", playhead, req.offsetSeconds, e.what());
+        replay.onFailure(req, ms());
+      }
+      if (replay.noReplay()) std::printf("this video has no chat replay\n");
+    }
+    replay.take(due);
+    for (const twitch::VideoComment& c : due) {
+      log.apply(twitch::commentEvent(c));
+      const twitch::ChatLine& line = log.lines().back();
+      std::string text;
+      for (const twitch::ChatSegment& seg : line.segments)
+        text += seg.emote ? "[" + seg.text + "]" : seg.text;
+      std::printf("[%7.2f] %5d %s %s: %s\n", playhead, c.offsetSeconds, line.color.c_str(), line.name.c_str(),
+                  text.c_str());
+    }
+    std::fflush(stdout);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  std::printf("%d requests in %d s, %zu lines in the log, %zu still buffered\n", requests, forSeconds,
+              log.lines().size(), replay.buffered());
+  return 0;
+}
+
 int cmdClip(const std::string& slug) {
   twitch::CurlHttpClient http;
   twitch::GqlClient gql(http);
@@ -602,6 +657,9 @@ int main(int argc, char** argv) {
     if (cmd == "resolve") return cmdResolve(argc > 2 ? argv[2] : "");
     if (cmd == "vod" && argc >= 3) return cmdVod(argv[2]);
     if (cmd == "clip" && argc >= 3) return cmdClip(argv[2]);
+    if (cmd == "replay" && argc >= 3)
+      return cmdReplay(argv[2], argc > 3 ? std::atoi(argv[3]) : 0, argc > 4 ? std::atoi(argv[4]) : 20,
+                       argc > 5 ? std::atof(argv[5]) : 1.0);
     if (cmd == "categories") return cmdCategories(argc > 2 ? std::atoi(argv[2]) : 10);
     if (cmd == "category" && argc >= 3)
       return cmdCategory(argv[2], argc > 3 ? std::atoi(argv[3]) : 10);

@@ -17,7 +17,8 @@
 //   - user(login){videos(first,type:ARCHIVE|HIGHLIGHT|UPLOAD,sort:TIME)} and
 //     user(login){clips(first,criteria:{period:LAST_DAY|...|ALL_TIME})} both answered as
 //     documented in the stage 7 plan; pageInfo.hasNextPage/edges[].cursor paginate fine (a
-//     real cursor came back opaque-base64-shaped, e.g. "MjA=").
+//     real cursor came back opaque-base64-shaped, e.g. "MjA="). That stopped on 2026-12-03:
+//     any `after:` now fails the integrity check (see clampFirst).
 //   - previewThumbnailURL(width:440,height:248) substitutes into a concrete URL
 //     ("...thumb0-440x248.jpg") once Twitch has generated the thumbnail; a video still being
 //     processed answers with a "vod-secure.twitch.tv/_404/404_processing_440x248.png"
@@ -35,6 +36,15 @@
 //     VOD's, already decodes to {"authorization":{"forbidden":false,...},"clip_slug":...}.
 //   - a made-up video id and a made-up clip slug both answered with a null node (not an
 //     HTTP error), which fetchVodToken/clipVariants turn into NotFoundError.
+// Chapters, checked live on 2026-12-03 (anonymous, the web Client-Id), see fetchVideoChapters:
+//   - video(id){moments(momentRequestType: VIDEO_CHAPTER_MARKERS)} gave GAME_CHANGE moments
+//     whose description was the game's name, positionMilliseconds/durationMilliseconds whole
+//     seconds; xqc's 2945599426 had 12, summit1g's 2945615341 had 3.
+//   - a video that stayed on one game answered moments {edges: []}.
+//   - the last chapter of a broadcast still being recorded had durationMilliseconds 0.
+//   - `first` was ignored: 0, 5, 1000 and none all gave every chapter, with hasNextPage false
+//     and every cursor "".
+//   - a made-up id answered video: null.
 
 namespace twitch {
 namespace {
@@ -43,11 +53,13 @@ bool isBlank(const std::string& s) {
   return std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c) != 0; });
 }
 
-// Twitch rejects first > 30 on the other list endpoints (browse.cpp); the same cap applies
-// here until live testing says otherwise. <= 0 means "nothing to ask for".
+// videos and clips take first up to 100 ("argument 'first' value must be between 1 and 100",
+// seen live 2026-12-03). Since then a request with an `after` cursor comes back with
+// IntegrityCheckFailed for any list, so the first page is all a caller can get: ask for as
+// much as Twitch allows. <= 0 means "nothing to ask for".
 int clampFirst(int first) {
   if (first <= 0) return 0;
-  return std::min(first, 30);
+  return std::min(first, 100);
 }
 
 // ---------------------------------------------------------------------------
@@ -327,13 +339,66 @@ std::vector<Variant> resolveVod(GqlClient& gql, HttpClient& http, const std::str
   const std::string url = vodPlaylistUrl(videoId, token);
   try {
     return fetchVariants(http, url);  // fetch + parseMaster, same call the live path makes
+  } catch (const PlaybackRefusedError& e) {
+    // Usher said why. Only its subscriber reason is SubscriberOnlyError; a region lock or a
+    // reason nobody knows yet goes on as it is.
+    if (e.reason() == PlaybackRefusedError::Reason::Subscribers)
+      throw SubscriberOnlyError("this video is for subscribers only");
+    throw;
   } catch (const HttpStatusError& e) {
+    // A 403 that says nothing: most likely a subscriber-only video.
     if (e.status() == 403) throw SubscriberOnlyError("this video is for subscribers only");
     throw;
   } catch (const OfflineError&) {
     // fetchVariants maps a 404 to "channel is offline", which makes no sense for a VOD.
     throw NotFoundError("video not found: " + videoId);
   }
+}
+
+// `first` is sent at the most the other lists take, though Twitch ignores it today (see the
+// note at the top).
+const char* const kVideoChaptersQuery =
+    "query VideoChapters($id: ID!) { video(id: $id) { lengthSeconds moments(first: 100, "
+    "momentRequestType: VIDEO_CHAPTER_MARKERS) { edges { node { description "
+    "positionMilliseconds durationMilliseconds details { ... on GameChangeMomentDetails { "
+    "game { displayName } } } } } } } }";
+
+std::vector<VideoChapter> fetchVideoChapters(GqlClient& gql, const std::string& videoId) {
+  if (isBlank(videoId)) throw NotFoundError("video not found: " + videoId);
+  nlohmann::json data = gql.query(kVideoChaptersQuery, nlohmann::json{{"id", videoId}});
+  if (!data.is_object()) throw ApiError("video missing");
+  auto it = data.find("video");
+  if (it == data.end()) throw ApiError("video missing");
+  if (it->is_null()) throw NotFoundError("video not found: " + videoId);
+  if (!it->is_object()) throw ApiError("video has the wrong shape");
+  const nlohmann::json& video = *it;
+
+  // No moments at all is no chapters too, not a change on Twitch's side.
+  auto moments = video.find("moments");
+  if (moments != video.end() && moments->is_null()) return {};
+
+  auto [chapters, cursor] = parsePagedEdges<VideoChapter>(
+      video, "moments", "video.moments", [](const nlohmann::json* node) {
+        VideoChapter c;
+        c.startSeconds = intOr(node, "positionMilliseconds") / 1000;
+        c.lengthSeconds = intOr(node, "durationMilliseconds") / 1000;
+        c.title = stringOr(node, "description");
+        if (c.title.empty())
+          c.title = stringOr(objectOr(objectOr(node, "details"), "game"), "displayName");
+        return c;
+      });
+  (void)cursor;  // one page holds them all (see the note at the top)
+
+  std::stable_sort(chapters.begin(), chapters.end(),
+                   [](const VideoChapter& a, const VideoChapter& b) { return a.startSeconds < b.startSeconds; });
+  const int videoLength = intOr(&video, "lengthSeconds");
+  for (size_t i = 0; i < chapters.size(); ++i) {
+    VideoChapter& c = chapters[i];
+    if (c.lengthSeconds > 0) continue;
+    const int end = i + 1 < chapters.size() ? chapters[i + 1].startSeconds : videoLength;
+    if (end > c.startSeconds) c.lengthSeconds = end - c.startSeconds;
+  }
+  return chapters;
 }
 
 const char* const kClipVariantsQuery =
@@ -407,8 +472,9 @@ std::string ageText(const std::string& iso, long long nowSeconds) {
   if (diff < 3600) return pluralAgo(diff / 60, "minute");
   if (diff < 86400) return pluralAgo(diff / 3600, "hour");
   if (diff < 86400LL * 30) return pluralAgo(diff / 86400, "day");
-  if (diff < 86400LL * 365) return pluralAgo(diff / (86400 * 30), "month");
-  return pluralAgo(diff / (86400LL * 365), "year");
+  // Months are 30 days, so 360 to 364 days would read "12 months": that is a year.
+  if (diff < 86400LL * 360) return pluralAgo(diff / (86400 * 30), "month");
+  return pluralAgo(std::max(1LL, diff / (86400LL * 365)), "year");
 }
 
 }  // namespace twitch

@@ -36,6 +36,7 @@ struct EvoPlaybackState {
     bool can_chat = false;
     bool can_clip = false;       // Square makes a clip of a live stream
     bool twitch_video = false;   // a Twitch video or clip: a file's keys and timeline, no Triangle
+    bool chat_replay = false;    // a Twitch video whose chat is replayed: R1's chat hint too
 
     bool operator==(const EvoPlaybackState& o) const {
         return title == o.title && meta == o.meta && status == o.status &&
@@ -49,7 +50,7 @@ struct EvoPlaybackState {
                fps == o.fps && debug_overlay == o.debug_overlay &&
                music_mode == o.music_mode && twitch == o.twitch &&
                chat_mode == o.chat_mode && can_chat == o.can_chat && can_clip == o.can_clip &&
-               twitch_video == o.twitch_video;
+               twitch_video == o.twitch_video && chat_replay == o.chat_replay;
     }
     bool operator!=(const EvoPlaybackState& o) const { return !(*this == o); }
 };

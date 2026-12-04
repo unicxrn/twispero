@@ -27,7 +27,9 @@ AccessToken fetchStreamToken(GqlClient& gql, const std::string& login,
 std::string usherStreamUrl(const std::string& login, const AccessToken& token, unsigned nonce);
 
 // Downloads and parses the master playlist. Throws OfflineError on HTTP 404,
-// ApiError on other non-200 statuses.
+// PlaybackRefusedError on a 403 whose body says why (region, subscribers only, or a code it
+// doesn't know), and HttpStatusError on any other non-200 status, a 403 without a reason
+// included.
 std::vector<Variant> fetchVariants(HttpClient& http, const std::string& masterUrl);
 
 // preferred: "best" (highest bandwidth), "worst" (lowest), "source" (the source-quality
@@ -48,9 +50,10 @@ Variant pickVariant(const std::vector<Variant>& variants, const std::string& pre
 //   - "auto" (and "") is the best, "source" the source rendition (else the best);
 //   - a variant whose name or label is `wanted` ("720p60", "chunked", "audio_only", or
 //     "1080p60" for a variant labelled "1080p60 (source)") is that variant;
-//   - otherwise a name like "720p60" or "480p" (no frame rate means 30) takes the closest video
-//     variant: the best one at or below that height, at or below that frame rate at the same
-//     height ("720p" never takes 720p60); when there is none, the lowest one above it;
+//   - otherwise a name like "720p60" or "480p" (no frame rate means 30) is a height cap: a video
+//     variant at that height, the best one at or below that frame rate, else the slowest one
+//     there ("720p" takes 720p30 when there is one, 720p60 when that is the only 720p); with
+//     nothing at that height, the best one below it, else the lowest one above it;
 //   - a name that means nothing takes the best.
 // Throws ApiError if variants is empty.
 Variant pickQuality(const std::vector<Variant>& variants, const std::string& wanted);

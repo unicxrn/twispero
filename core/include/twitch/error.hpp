@@ -33,6 +33,26 @@ class HttpStatusError : public ApiError {
   int status_;
 };
 
+// Usher refused the master playlist with a 403 and said why, in a JSON list like
+// [{"error":"Content Restricted In Region","error_code":"content_geoblocked","type":"error"}].
+// reason() sorts usher's code into what the user is told: Region (content_geoblocked),
+// Subscribers (vod_manifest_restricted, unauthorized_entitlements) or Other (any other code).
+// code() is usher's own code, for the log. what() is a short plain sentence.
+// It is an HttpStatusError (403), so code that skips a stream usher won't give keeps doing so.
+class PlaybackRefusedError : public HttpStatusError {
+ public:
+  enum class Reason { Region, Subscribers, Other };
+
+  PlaybackRefusedError(const std::string& what, Reason reason, const std::string& code)
+      : HttpStatusError(what, 403), reason_(reason), code_(code) {}
+  Reason reason() const { return reason_; }
+  const std::string& code() const { return code_; }
+
+ private:
+  Reason reason_;
+  std::string code_;
+};
+
 // The channel (or video) does not exist.
 class NotFoundError : public TwitchError {
  public:

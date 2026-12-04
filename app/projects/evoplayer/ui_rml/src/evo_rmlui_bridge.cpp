@@ -185,6 +185,7 @@ void evo_rmlui_update_playback_params(const evo_playback_osd_params_t* p) {
      * has the Twitch keys. */
     state.twitch = (p->twitch != 0 && p->twitch_video == 0);
     state.twitch_video = (p->twitch != 0 && p->twitch_video != 0);
+    state.chat_replay = state.twitch_video && p->chat_replay != 0;
     state.chat_mode = p->chat_mode;
     state.can_chat = (p->can_chat != 0);
     state.can_clip = (p->can_clip != 0);

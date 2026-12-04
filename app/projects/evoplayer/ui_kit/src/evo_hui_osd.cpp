@@ -396,7 +396,7 @@ void OsdScreen::draw_bottom(DrawList &list, const Context &ctx) const
     char aspect[32];
     if (raw_.twitch && raw_.twitch_video)
     {
-        /* No chat to change or write to; a timeline to move along. */
+        /* No chat to write to; a timeline to move along. */
         hints[n++] = {ui::Button::cross, raw_.paused ? "Play" : "Pause"};
         /* A broadcast still being recorded plays like a live stream: no
          * seeking, and its quality stays (evo_twitch.h). */
@@ -404,6 +404,13 @@ void OsdScreen::draw_bottom(DrawList &list, const Context &ctx) const
             hints[n++] = {ui::Button::dpad, "Skip 10 s"};
         if (!quality_.empty() && !raw_.is_live)
             hints[n++] = {ui::Button::r2, "Quality"};
+        /* Its chapters, once it has some and isn't still being recorded
+         * (L1 only says why not then). */
+        if (raw_.chapters && !raw_.is_live)
+            hints[n++] = {ui::Button::l1, "Chapters"};
+        /* A video's chat replay moves like a stream's chat. */
+        if (raw_.chat_replay)
+            hints[n++] = {ui::Button::r1, chat_hint(raw_.chat_mode)};
     }
     else if (raw_.twitch)
     {

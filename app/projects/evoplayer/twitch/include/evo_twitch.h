@@ -113,10 +113,12 @@ typedef struct {
  * gone", "No connection". A video picks up where it was left (30 s in or
  * more, and not in its last minute: twitch::resumeAt) with the toast
  * "Resumed at 1:23:45" (where the player really started it); Left past the
- * start goes back to the top. Neither
- * has chat, and the player draws them over the whole screen with a
- * timeline: Left/Right skip 10 s, holding them scrubs. R2's quality picker
- * works for both, and a switch carries on where it was. Main thread only. */
+ * start goes back to the top. Both have a timeline: Left/Right skip 10 s,
+ * holding them scrubs. A video's chat is replayed beside it or over it as
+ * R1 sets chat for a stream (evo_twitch_replay.h); a clip has none and
+ * fills the screen. R2's quality picker works for both, and a switch
+ * carries on where it was. A video's chapters are looked up as it starts
+ * (evo_twitch_chapters()). Main thread only. */
 void evo_twitch_play_video(const char* id, const evo_twitch_video_info_t* info) EVO_TWITCH_NOEXCEPT;
 void evo_twitch_play_clip(const char* slug, const evo_twitch_video_info_t* info) EVO_TWITCH_NOEXCEPT;
 
@@ -128,9 +130,10 @@ void evo_twitch_launcher_pump(void) EVO_TWITCH_NOEXCEPT;
 /* The app is about to stop playback for good (the soft close, or shutdown
  * on SIGTERM): saves where the video playing is, and writes the watch
  * progress and the watch history now on this thread (evo_twitch_progress.h,
- * evo_twitch_history.h), as no worker may get to finish. Does nothing while
- * the start worker is inside the controller. Call before stopPlayback().
- * Main thread only. */
+ * evo_twitch_history.h), as no worker may get to finish. While the start
+ * worker is inside the controller it doesn't read it (the position saved is
+ * the one the last frame saw), but it still writes both files. Call before
+ * stopPlayback(). Main thread only. */
 void evo_twitch_launcher_save_progress(void) EVO_TWITCH_NOEXCEPT;
 
 /* 1 from a play request (or an autoplay that found its switch file) until the
@@ -242,9 +245,54 @@ int evo_twitch_switch_quality(const char* name) EVO_TWITCH_NOEXCEPT;
 
 /* The login of the channel a quality switch is restarting, from the moment it
  * stops the old stream until the new one has started or failed; NULL
- * otherwise, and for a video or clip (they have no chat). Chat stays on that
- * channel instead of closing while nothing plays. Main thread only. */
+ * otherwise, and for a video or clip (they have no live chat; a video's
+ * replay holds still by itself meanwhile). Chat stays on that channel
+ * instead of closing while nothing plays. Main thread only. */
 const char* evo_twitch_launcher_switching_channel(void) EVO_TWITCH_NOEXCEPT;
+
+/* ---- Chapters ----
+ *
+ * A past broadcast that changed games has chapters, one per game, as
+ * Twitch's own player lists them (twitch::fetchVideoChapters). In the player
+ * L1 lists them, and Cross jumps to one. */
+
+/* One chapter of the video playing. */
+#define EVO_TWITCH_CHAPTER_MAX 64
+typedef struct {
+    char title[128];  /* "Just Chatting"; "" when Twitch gave it no name */
+    int  start;       /* seconds into the video */
+    int  length;      /* seconds; 0 when not known */
+} evo_twitch_chapter_t;
+
+/* The chapters of the Twitch video playing now (a past broadcast,
+ * highlight or upload; a clip or a stream has none), by start, at most
+ * EVO_TWITCH_CHAPTER_MAX. When a video starts, a worker of their own looks
+ * them up beside the start, so playback never waits for them; until it is
+ * back, evo_twitch_chapters_loading() is 1 and there are none. A lookup that
+ * fails is only logged: the video has none. A quality switch keeps them.
+ * *list points into the launcher's storage and stays good until the next
+ * video's chapters come in. Returns how many there are; 0 (and *list NULL)
+ * for a video that stayed on one game, and unless a video the launcher
+ * started is playing or paused (as evo_twitch_qualities()). Main thread
+ * only. */
+int evo_twitch_chapters(const evo_twitch_chapter_t** list) EVO_TWITCH_NOEXCEPT;
+
+/* 1 while the chapters of the video playing are still being looked up.
+ * Main thread only. */
+int evo_twitch_chapters_loading(void) EVO_TWITCH_NOEXCEPT;
+
+/* The row in evo_twitch_chapters() that `seconds` into the video falls in:
+ * the last one that starts at or before it. -1 when there is none (no
+ * chapters, or before the first). Main thread only. */
+int evo_twitch_chapter_at(double seconds) EVO_TWITCH_NOEXCEPT;
+
+/* What L1 says for a past broadcast that is still being recorded: it plays
+ * like a live stream, with no seeking (EVO_TWITCH_QUALITY_LOCKED's reason). */
+#define EVO_TWITCH_CHAPTERS_LOCKED "Chapters open once the broadcast ends"
+
+/* And R1: playing like a live stream, its position isn't a place in the
+ * broadcast, so its chat can't be replayed yet (evo_twitch_replay.h). */
+#define EVO_TWITCH_REPLAY_LOCKED "Chat replay starts once the broadcast ends"
 
 #ifdef __cplusplus
 }

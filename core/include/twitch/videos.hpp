@@ -47,9 +47,11 @@ struct ClipPage {
   std::string nextCursor;  // "" when there is no next page
 };
 
-// One page of a channel's videos (past broadcasts, highlights or uploads), newest first.
-// after is a cursor from a previous page's nextCursor, or "" for the first page. Normalizes
-// the login and throws NotFoundError for an invalid one, with no request sent.
+// One page of a channel's videos (past broadcasts, highlights or uploads), newest first, at
+// most 100. after is a cursor from a previous page's nextCursor, or "" for the first page.
+// Since 2026-12-03 Twitch refuses any request with a cursor (IntegrityCheckFailed, an
+// ApiError), so only the first page works. Normalizes the login and throws NotFoundError for
+// an invalid one, with no request sent.
 VideoPage fetchChannelVideos(GqlClient& gql, const std::string& login, VideoType type, int first,
                              const std::string& after = "");
 
@@ -77,8 +79,26 @@ std::string vodPlaylistUrl(const std::string& videoId, const AccessToken& token)
 // The one-call version the CLI and the app use: fetchVodToken, then vodPlaylistUrl, then
 // fetchVariants on the result (same call the live path makes), so parseMaster/qualityMenu/
 // pickQuality all work unchanged on a VOD. Throws NotFoundError for a missing video,
-// SubscriberOnlyError for a subscriber-only one (from the token, or from usher's own 403).
+// SubscriberOnlyError for a subscriber-only one (from the token, or from usher's own 403 when
+// it says subscribers or says nothing), and PlaybackRefusedError when usher's 403 gives another
+// reason (Region, or Other for a code it doesn't know).
 std::vector<Variant> resolveVod(GqlClient& gql, HttpClient& http, const std::string& videoId);
+
+// One chapter of a video: a stretch of a past broadcast on one game, as Twitch's own player
+// lists them.
+struct VideoChapter {
+  int startSeconds = 0;
+  int lengthSeconds = 0;  // 0 when neither Twitch nor the video's own length can tell
+  std::string title;      // Twitch's description (the game's name in every one seen), else
+                          // the game's name; "" when it gives neither
+};
+
+// A video's chapters, sorted by start. Twitch only has them for a broadcast that changed games,
+// so most videos give back an empty list. A chapter Twitch gives no length (the last one of a
+// broadcast still being recorded) gets the time up to the next one, or for the last one, up to
+// the video's length as Twitch says it now. Throws NotFoundError when the video doesn't exist
+// (and for a blank id, with no request sent).
+std::vector<VideoChapter> fetchVideoChapters(GqlClient& gql, const std::string& videoId);
 
 struct ClipVariant {
   std::string quality;  // Twitch's height string, e.g. "1080", "720", "480", "360"
@@ -95,7 +115,8 @@ std::vector<ClipVariant> clipVariants(GqlClient& gql, const std::string& slug);
 // audio-only rendition, so "source" and "audio_only" both fall back to the best one):
 //   - auto/best/"" takes the tallest, then fastest;
 //   - an exact height+rate match ("720p60", "720p" meaning 30 fps) wins;
-//   - otherwise the closest one at or below it, or else the lowest one above it;
+//   - otherwise one at that height (the 60 fps file when "720p" has no 30 fps one), else the
+//     best one below that height, or else the lowest one above it;
 //   - a name that means nothing takes the best.
 // Throws ApiError if variants is empty.
 ClipVariant pickClipQuality(const std::vector<ClipVariant>& variants, const std::string& wanted);

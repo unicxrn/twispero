@@ -37,6 +37,7 @@ enum class SettingKey : int {
     ThirdPartyEmotes,
     LiveNotifications,
     HomePreview,
+    CheckForUpdates,
     /* Controls & sound */
     Keyboard,
     NavigationSounds,
@@ -71,7 +72,7 @@ struct SettingDef {
 const SettingKey kTwitchKeys[] = {
     SettingKey::TwitchAccount,    SettingKey::DefaultQuality,    SettingKey::Chat,
     SettingKey::ChatTextSize,     SettingKey::ThirdPartyEmotes,  SettingKey::LiveNotifications,
-    SettingKey::HomePreview,
+    SettingKey::HomePreview,      SettingKey::CheckForUpdates,
 };
 const SettingKey kControlsKeys[] = {
     SettingKey::Keyboard, SettingKey::NavigationSounds, SettingKey::ControllerLight,
@@ -190,9 +191,11 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
     /* Logged out: Cross opens the login screen. Logged in: the name, and
      * Cross asks "Log out of Twitch?" (SettingsSectionScreen). While the
      * saved login is still being read it says so rather than "not logged
-     * in"; Cross then opens the login screen, which waits for the answer. A
-     * VALUE row with no choices, so the kit draws its badge and it never
-     * expands. */
+     * in"; Cross then opens the login screen, which waits for the answer.
+     * When it can't be read because the sandbox never opened
+     * (storageLocked), it says that instead of checking on forever; the
+     * login screen then shows the full reason. A VALUE row with no choices,
+     * so the kit draws its badge and it never expands. */
     case SettingKey::TwitchAccount: {
         const evo_twitch::AuthView& v = evo_twitch::auth_view();
         d = valueDef(key, "Twitch account", "Press Cross to log in", "../icons/icon_listener.png",
@@ -203,6 +206,9 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
                            ? "Logged in. Press Cross to log out"
                            : "Log in again to make clips. Press Cross to log out";
             d.badge = twitchAccountName(v);
+        } else if (v.state == evo_twitch::AuthState::Unknown && v.storageLocked) {
+            d.detail = "Start the jailbreak payload, then start the app again";
+            d.badge = "Can't reach storage";
         } else if (v.state == evo_twitch::AuthState::Unknown) {
             d.detail = "Looking for a saved login";
             d.badge = "Checking";
@@ -247,6 +253,13 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
     case SettingKey::HomePreview:
         d = toggleDef(key, "Live preview on Home", "The top stream plays without sound at the top of Home",
                       "../icons/icon_tv.png", evo_twitch::settings().homePreview);
+        break;
+
+    /* Read by the update check when it is due (evo_twitch_update.h): off,
+     * nothing is asked. */
+    case SettingKey::CheckForUpdates:
+        d = toggleDef(key, "Check for updates", "Asks the homebrew store for a new version when the app starts",
+                      "../icons/icon_download.png", evo_twitch::settings().checkForUpdates);
         break;
 
     case SettingKey::Keyboard:
@@ -380,6 +393,9 @@ void toggleSetting(SettingKey key) {
         break;
     case SettingKey::HomePreview:
         evo_twitch::set_home_preview(!evo_twitch::settings().homePreview);
+        break;
+    case SettingKey::CheckForUpdates:
+        evo_twitch::set_check_for_updates(!evo_twitch::settings().checkForUpdates);
         break;
     default: return;
     }

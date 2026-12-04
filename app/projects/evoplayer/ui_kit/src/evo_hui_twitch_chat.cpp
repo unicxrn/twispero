@@ -3,7 +3,8 @@
  *
  * Side mode: the video sits in the left EVO_CHAT_VIDEO_W columns
  * (twitch/include/evo_twitch_chat_layout.h) and chat fills the panel to its
- * right in Twitch's own dark chat colours, under a "Stream chat" header.
+ * right in Twitch's own dark chat colours, under a "Stream chat" header
+ * ("Chat replay" for a video's).
  * Overlay mode: the newest lines on a dim, rounded column over the right of
  * the video, as tall as what it holds until it is full.
  *
@@ -657,6 +658,7 @@ void TwitchChatScreen::set(const evo_hui_twitch_chat_params_t &p)
                      : EVO_HUI_TWITCH_CHAT_TEXT_MEDIUM;
     channel_.assign(p.channel ? p.channel : "");
     paused_ = p.paused != 0;
+    replay_ = p.replay != 0;
 
     /* The video's rect, kept to the screen (a zoomed picture may start off
      * it). Anything not finite, empty or off the screen counts as unknown. */
@@ -736,7 +738,8 @@ void TwitchChatScreen::draw_side(DrawList &list, const Context &ctx) const
     const float left = panel.x + m.pad;
     const float right = panel.x + panel.w - m.pad;
     const float base = std::round((kHeaderH + kCapHeight * kTitleSize) * 0.5f);
-    const float title_w = ui::text(list, fonts.semibold, paused_ ? "Chat paused" : "Stream chat", left, base,
+    const char* const title = paused_ ? "Chat paused" : replay_ ? "Chat replay" : "Stream chat";
+    const float title_w = ui::text(list, fonts.semibold, title, left, base,
                                    kTitleSize, kBody);
     const std::string &channel = channel_fit_.get(fonts.regular, channel_, kChannelSize, right - left - title_w - 24.0f);
     ui::text(list, fonts.regular, channel, right, base, kChannelSize, kMuted, Align::right);

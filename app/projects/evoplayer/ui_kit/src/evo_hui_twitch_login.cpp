@@ -115,6 +115,9 @@ void TwitchLoginScreen::set(const evo_hui_twitch_login_params_t &p)
 {
     state_ = p.state;
     seconds_left_ = p.seconds_left;
+    /* Kept while the error fades out, like its text. */
+    if (state_ == EVO_HUI_TWITCH_LOGIN_ERROR)
+        no_retry_ = p.no_retry != 0;
     /* Each text stays when it goes empty, so the part that showed it can
      * fade out with it still there. Same text: no copy, no allocation. */
     auto take = [&](std::string &dst, const char *src, bool counts) {
@@ -399,7 +402,8 @@ void TwitchLoginScreen::draw_error(DrawList &list, const Context &ctx, float alp
         ui::text(list, fonts.regular, line, kMid, y, kMessageSize, p.text_muted, Align::center);
         y += kMessageLead;
     }
-    draw_press_hint(list, ctx, kMid, y + 26, ui::Button::cross, "to try again");
+    if (!no_retry_)
+        draw_press_hint(list, ctx, kMid, y + 26, ui::Button::cross, "to try again");
     list.pop_opacity();
 }
 
@@ -465,7 +469,7 @@ void TwitchLoginScreen::draw(DrawList &list, const Context &ctx) const
 
     ui::Hint hints[2];
     int h = 0;
-    if (state_ == EVO_HUI_TWITCH_LOGIN_ERROR)
+    if (state_ == EVO_HUI_TWITCH_LOGIN_ERROR && !no_retry_)
         hints[h++] = {ui::Button::cross, "Try again"};
     if (state_ != EVO_HUI_TWITCH_LOGIN_DONE)
         hints[h++] = {ui::Button::circle, "Back"};

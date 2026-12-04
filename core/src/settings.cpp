@@ -71,6 +71,7 @@ AppSettings parseSettings(const std::string& json) noexcept {
     readBool(j, "third_party_emotes", s.thirdPartyEmotes);
     readBool(j, "live_notifications", s.liveNotifications);
     readBool(j, "home_preview", s.homePreview);
+    readBool(j, "check_for_updates", s.checkForUpdates);
     if (const auto lang = j.find("browse_language"); lang != j.end() && lang->is_string()) {
       const std::string v = lang->get<std::string>();
       if (v.empty() || isBrowseLanguage(v)) s.browseLanguage = v;
@@ -94,6 +95,7 @@ std::string serializeSettings(const AppSettings& s) {
   j["third_party_emotes"] = s.thirdPartyEmotes;
   j["live_notifications"] = s.liveNotifications;
   j["home_preview"] = s.homePreview;
+  j["check_for_updates"] = s.checkForUpdates;
   j["browse_language"] = isBrowseLanguage(s.browseLanguage) ? s.browseLanguage : "";
   return j.dump() + "\n";
 }

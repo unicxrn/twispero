@@ -11,8 +11,11 @@
 // opens (as the settings are). A save copies the list on the main thread and
 // serializes and writes it on a short-lived worker, to a .tmp file that is
 // flushed to the disk and then renamed over the old one, so a crash or a
-// power cut leaves the old file or the new one, never half of one. A save
-// while the last one is still being written waits for it (progress_frame()).
+// power cut leaves the old file or the new one, never half of one
+// (twitch/src/evo_twitch_file.h). A save while the last one is still being
+// written waits for it (progress_frame()). A save that fails is not lost: the
+// next save, progress_save_now() or progress_frame() (after a pause of 1 s,
+// doubling up to 30 s) writes it again.
 //
 // Main thread only, except where it says otherwise. Nothing here throws.
 // No core headers here: every screen includes this through
@@ -75,10 +78,12 @@ bool progress_save() noexcept;
 // way finishes first (up to 3 s). True when the file was written.
 bool progress_save_now() noexcept;
 
-// Once per frame: starts a save that waited for the writer.
+// Once per frame: starts a save that waited for the writer, and one that
+// failed once its pause is over.
 void progress_frame() noexcept;
 
-// True while a write is under way or waiting. For tests.
+// True while a write is under way or waiting for the writer (not while a
+// failed one waits for its pause). For tests.
 bool progress_saving() noexcept;
 
 }  // namespace evo_twitch

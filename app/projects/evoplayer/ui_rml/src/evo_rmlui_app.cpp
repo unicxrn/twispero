@@ -1127,7 +1127,7 @@ void EvoRmlApp::UpdatePlaybackState(const EvoPlaybackState& state) {
     show("item-playpause", !state.twitch);
     show("item-seek", !state.twitch && !state.is_live);
     show("item-quality", (state.twitch || (state.twitch_video && !state.is_live)) && !state.quality.empty());
-    show("item-chat", state.twitch);
+    show("item-chat", state.twitch || state.chat_replay);
     show("item-triangle", (!state.twitch && !state.twitch_video) || state.can_chat);
     show("item-square", state.twitch && state.can_clip);
     show("item-stats", state.can_stats);  /* dev builds only */

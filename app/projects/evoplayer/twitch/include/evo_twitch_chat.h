@@ -89,10 +89,17 @@ bool chat_room_explains(const std::string& channel, std::string* out) noexcept;
 // refresh; nothing else is retried, since a message that may have arrived
 // must not arrive twice. Message texts never reach the log.
 //
+// A message that Twitch dropped without a reason of its own is put down to
+// the chat's mode (chat_room_explains()) as it was when the message was
+// queued, not when the toast comes: Application takes notices only once the
+// toast before them is gone, and the mode or the channel may have changed by
+// then.
+//
 // The text of a message that wasn't sent is kept for a while
-// (chat_peek_draft()), so the keyboard can start with it instead of the user
-// typing it again; chat_take_draft() clears it once they submit, so
-// cancelling the keyboard doesn't lose it.
+// (chat_peek_draft()), with the line it answered when it was a reply, so the
+// keyboard can start with it instead of the user typing it again and the
+// retry answers the same line; chat_take_draft() clears it once they submit,
+// so cancelling the keyboard doesn't lose it.
 
 // The most messages waiting or on their way at once.
 inline constexpr int kChatSendQueueMax = 5;
@@ -101,14 +108,15 @@ inline constexpr int kChatSendQueueMax = 5;
 // (auth_view()); a message still waiting when someone else logs in isn't
 // sent ("Message not sent: you switched Twitch accounts"). Line breaks and
 // tabs become spaces. replyId, when not empty, is Twitch's id of the line
-// this message answers (Helix reply_parent_message_id). Returns nullptr when
-// it was queued, and also for a blank message, which is simply not sent.
-// Otherwise the toast saying why not: "Message not sent: log in under
-// Settings to chat", "Message not sent: wait for the last ones to go out"
-// (already kChatSendQueueMax), "Message not sent: sending isn't available in
-// this build". Main thread only.
-const char* chat_send(const std::string& channel, const std::string& text,
-                      const std::string& replyId = {}) noexcept;
+// this message answers (Helix reply_parent_message_id), and replyName who
+// wrote it; the name is only kept with the draft, for the keyboard's title.
+// Returns nullptr when it was queued, and also for a blank message, which is
+// simply not sent. Otherwise the toast saying why not: "Message not sent: log
+// in under Settings to chat", "Message not sent: wait for the last ones to go
+// out" (already kChatSendQueueMax), "Message not sent: sending isn't
+// available in this build". Main thread only.
+const char* chat_send(const std::string& channel, const std::string& text, const std::string& replyId = {},
+                      const std::string& replyName = {}) noexcept;
 
 // The notice of a message that failed, oldest first: moves it to *out and
 // returns true. A notice the same as the one waiting before it isn't kept
@@ -118,19 +126,26 @@ bool chat_take_send_notice(std::string* out) noexcept;
 // How long the text of a message that wasn't sent is kept: 2 minutes.
 inline constexpr unsigned long long kChatDraftKeepMs = 2ull * 60ull * 1000ull;
 
-// The text of the last message that wasn't sent, whether chat_send() refused
-// it or it failed on its way (a blank one never counts), when it was for
-// channel (upper case is fine) and went wrong less than kChatDraftKeepMs ago
-// on data_now_ms()'s clock: copies it to *out and returns true, without
-// taking it (chat_take_draft(), below, does that). A draft for another
-// channel stays for that one; an older one is dropped. Main thread only.
-bool chat_peek_draft(const std::string& channel, std::string* out) noexcept;
+// A message that wasn't sent, for another try.
+struct ChatDraft {
+  std::string text;       // as it was queued (one line)
+  std::string replyId;    // the line it answered, "" when it wasn't a reply
+  std::string replyName;  // who wrote that line, as chat_send() was given it
+};
+
+// The last message that wasn't sent, whether chat_send() refused it or it
+// failed on its way (a blank one never counts), when it was for channel
+// (upper case is fine) and went wrong less than kChatDraftKeepMs ago on
+// data_now_ms()'s clock: copies it to *out and returns true, without taking
+// it (chat_take_draft(), below, does that). A draft for another channel stays
+// for that one; an older one is dropped. Main thread only.
+bool chat_peek_draft(const std::string& channel, ChatDraft* out) noexcept;
 
 // The same match as chat_peek_draft(), but takes it: moves it to *out and
 // returns true, so it is gone once the user has had another try at it
 // (opening the keyboard peeks it for a prefill; this is called once they
 // actually submit, so cancelling leaves it for the next time the keyboard
 // opens). Main thread only.
-bool chat_take_draft(const std::string& channel, std::string* out) noexcept;
+bool chat_take_draft(const std::string& channel, ChatDraft* out) noexcept;
 
 }  // namespace evo_twitch

@@ -51,6 +51,10 @@ inline constexpr const char* kEvoTwitchBadAnswer = "Twitch didn't answer as expe
 inline constexpr const char* kEvoTwitchFailed = "Something went wrong";
 // Only for a video (twitch::SubscriberOnlyError).
 inline constexpr const char* kEvoTwitchSubscribersOnly = "This video is for subscribers only";
+// Twitch's playlist server said no, with a reason (twitch::PlaybackRefusedError).
+inline constexpr const char* kEvoTwitchRegionLocked = "This isn't available in your region";
+inline constexpr const char* kEvoTwitchSubscribersOnlyAny = "This is for subscribers only";
+inline constexpr const char* kEvoTwitchRefused = "Twitch won't play this";
 // Only for calls with the user's token (the follows).
 inline constexpr const char* kEvoTwitchLogInAgain = "Log in again";
 inline constexpr const char* kEvoTwitchLogInFromSettings = "Log in again from Settings";
@@ -78,6 +82,13 @@ const char* evoTwitchRun(Fn&& fn, char* why, size_t cap) noexcept {
   } catch (const twitch::SubscriberOnlyError& e) {
     snprintf(why, cap, "%s", e.what());
     return kEvoTwitchSubscribersOnly;
+  } catch (const twitch::PlaybackRefusedError& e) {
+    snprintf(why, cap, "%s", e.what());
+    switch (e.reason()) {
+      case twitch::PlaybackRefusedError::Reason::Region: return kEvoTwitchRegionLocked;
+      case twitch::PlaybackRefusedError::Reason::Subscribers: return kEvoTwitchSubscribersOnlyAny;
+      default: return kEvoTwitchRefused;
+    }
   } catch (const twitch::ApiError& e) {
     snprintf(why, cap, "%s", e.what());
     return kEvoTwitchBadAnswer;

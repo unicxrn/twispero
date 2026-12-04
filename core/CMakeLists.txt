@@ -19,6 +19,7 @@ add_library(twitch_core
   src/login.cpp
   src/playback.cpp
   src/videos.cpp
+  src/chat_replay.cpp
   src/irc.cpp
   src/chat.cpp
   src/stream_websocket.cpp
@@ -32,6 +33,7 @@ add_library(twitch_core
   src/auth.cpp
   src/helix.cpp
   src/qr.cpp
+  src/update.cpp
   third_party/qrcodegen/qrcodegen.cpp
 )
 target_include_directories(twitch_core PUBLIC include)

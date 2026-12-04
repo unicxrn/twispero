@@ -33,9 +33,10 @@ To remove it, close the app and delete /data/homebrew/@TITLE_ID@. Delete
 
 CLOSING THE APP
 
-Open the side menu (Left), pick Quit and wait for "Safe to close". Then close
-the app from the PS button menu. Closing it with the PS button while a stream
-plays can crash the console.
+Close it from the PS button menu like any game, even while a stream plays.
+The app stops drawing as soon as the PS5 takes over, before the close goes
+through. The side menu (Left) also has Quit, which stops everything and shows
+"Safe to close" first.
 
 
 YOUR LOGIN

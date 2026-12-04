@@ -51,6 +51,37 @@ bool ranksAbove(const Variant& a, const Variant& b) {
 
 bool isAudioOnly(const Variant& v) { return v.name == "audio_only" || v.label == "audio_only"; }
 
+// The reason in usher's 403 body: a list of {"error", "error_code", "type", "url"} objects (or
+// one such object). Throws PlaybackRefusedError when the first entry names a reason; returns
+// when the body says nothing readable, and the caller throws the plain 403.
+void throwUsherRefusal(const std::string& body) {
+  const nlohmann::json doc = nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false);
+  const nlohmann::json* entry = nullptr;
+  if (doc.is_object())
+    entry = &doc;
+  else if (doc.is_array() && !doc.empty() && doc[0].is_object())
+    entry = &doc[0];
+  if (!entry) return;
+
+  auto text = [entry](const char* key) {
+    auto it = entry->find(key);
+    return it != entry->end() && it->is_string() ? it->get<std::string>() : std::string();
+  };
+  const std::string code = text("error_code");
+  const std::string error = text("error");
+  if (code.empty() && error.empty()) return;
+
+  using Reason = PlaybackRefusedError::Reason;
+  if (code == "content_geoblocked")
+    throw PlaybackRefusedError("this isn't available in your region", Reason::Region, code);
+  // vod_manifest_restricted: a subscriber-only past broadcast (seen live 2026-12-03).
+  // unauthorized_entitlements: a subscriber-only stream (reported by others, not seen here).
+  if (code == "vod_manifest_restricted" || code == "unauthorized_entitlements")
+    throw PlaybackRefusedError("this is for subscribers only", Reason::Subscribers, code);
+  throw PlaybackRefusedError("Twitch refused to play this (" + (error.empty() ? code : error) + ")",
+                             Reason::Other, code);
+}
+
 }  // namespace
 
 const char* const kPlaybackTokenQuery =
@@ -95,6 +126,7 @@ std::vector<Variant> fetchVariants(HttpClient& http, const std::string& masterUr
   req.url = masterUrl;
   HttpResponse res = http.send(req);
   if (res.status == 404) throw OfflineError("channel is offline");
+  if (res.status == 403) throwUsherRefusal(res.body);
   if (res.status != 200)
     throw HttpStatusError("usher HTTP " + std::to_string(res.status), res.status);
   return parseMaster(res.body);
@@ -164,22 +196,33 @@ Variant pickQuality(const std::vector<Variant>& variants, const std::string& wan
   for (const auto& v : variants)
     if (stripSourceSuffix(v.label) == wanted) return v;
 
-  // Not offered: the closest video variant, the best one at or below it, or
-  // else the lowest one above it.
+  // Not offered by name. The name is a height cap: a video variant at that
+  // height (the best one at or below the rate asked for, else the slowest one
+  // there, so "720p" plays 720p60 when there is no 720p30), else the best one
+  // below that height, else the lowest one above it.
   int height = 0;
   int rate = 0;
   if (parseQualityName(wanted, &height, &rate)) {
+    const Variant* same = nullptr;    // at the height, at or below the rate
+    const Variant* faster = nullptr;  // at the height, above the rate
     const Variant* below = nullptr;
     const Variant* above = nullptr;
     for (const auto& v : variants) {
       if (v.height <= 0) continue;
-      const int r = rateClass(v.fps);
-      if (v.height > height || (v.height == height && r > rate)) {
-        if (!above || ranksAbove(*above, v)) above = &v;
-      } else if (!below || ranksAbove(v, *below)) {
-        below = &v;
+      if (v.height == height) {
+        if (rateClass(v.fps) <= rate) {
+          if (!same || ranksAbove(v, *same)) same = &v;
+        } else if (!faster || ranksAbove(*faster, v)) {
+          faster = &v;
+        }
+      } else if (v.height < height) {
+        if (!below || ranksAbove(v, *below)) below = &v;
+      } else if (!above || ranksAbove(*above, v)) {
+        above = &v;
       }
     }
+    if (same) return *same;
+    if (faster) return *faster;
     if (below) return *below;
     if (above) return *above;
   }

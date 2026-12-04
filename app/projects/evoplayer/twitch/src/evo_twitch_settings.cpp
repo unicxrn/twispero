@@ -4,7 +4,9 @@
 // never destroyed (same pattern as the State slot in evo_twitch_data.cpp:
 // alignas storage + a pointer, no function-local statics). g_loaded is a
 // plain bool: the file read is tried at most once, on the first settings()
-// or set_*() call after the sandbox opens.
+// or set_*() call after the sandbox opens. The file is read and written
+// through evo_twitch_file.h; g_save_failing keeps a failure that comes back
+// on every save to one warning.
 
 #include "evo_twitch_settings.h"
 
@@ -14,6 +16,7 @@
 #include <string>
 
 #include "evo_boot_log.h"
+#include "evo_twitch_file.h"
 #include "twitch/browse.hpp"
 #include "evo_data_path.h"
 #include "evo_jailbreak.h"
@@ -24,44 +27,30 @@ namespace {
 
 constexpr const char* kSettingsFile = "twitch_settings.json";
 constexpr const char* kSettingsTmpFile = "twitch_settings.json.tmp";
+constexpr const char* kSettingsOldFile = "twitch_settings.json.old";
 constexpr size_t kMaxSettingsBytes = 64 * 1024;
 
 alignas(twitch::AppSettings) unsigned char g_storage[sizeof(twitch::AppSettings)];
 twitch::AppSettings* g_settings = nullptr;
-bool g_loaded = false;  // the file has been read (or tried) once
+bool g_loaded = false;        // the file has been read (or tried) once
+bool g_save_failing = false;  // the last save failed: the next failure isn't logged again
 
 twitch::AppSettings& stored() noexcept {
   if (!g_settings) g_settings = new (g_storage) twitch::AppSettings();
   return *g_settings;
 }
 
-// Reads `path` into `out`, capped at kMaxSettingsBytes. Leaves `out` empty on
-// a missing file, a read error or an exception; parseSettings treats that the
-// same as a broken file (defaults).
-void readFile(const char* path, std::string& out) noexcept {
-  out.clear();
-  try {
-    FILE* f = fopen(path, "rb");
-    if (!f) return;
-    char buf[4096];
-    size_t n;
-    while (out.size() < kMaxSettingsBytes && (n = fread(buf, 1, sizeof buf, f)) > 0) {
-      size_t room = kMaxSettingsBytes - out.size();
-      out.append(buf, n < room ? n : room);
-    }
-    fclose(f);
-  } catch (...) {
-    out.clear();
-  }
-}
-
 // The settings, read from the file first if that is due, so a change made
-// through a setter is never overwritten by the read that follows it.
+// through a setter is never overwritten by the read that follows it. A
+// missing or broken file (or no memory to read it) means the defaults.
 twitch::AppSettings& loaded() noexcept {
   try {
     if (!g_loaded && evo_jailbreak_is_open()) {
+      // evo_data_path() reuses one buffer: each path is copied out in turn.
+      char oldPath[256];
+      snprintf(oldPath, sizeof oldPath, "%s", evo_data_path(kSettingsOldFile));
       std::string json;
-      readFile(evo_data_path(kSettingsFile), json);
+      datafile::read(evo_data_path(kSettingsFile), oldPath, json, kMaxSettingsBytes);
       stored() = twitch::parseSettings(json);
       g_loaded = true;
     }
@@ -74,6 +63,11 @@ twitch::AppSettings& loaded() noexcept {
 }  // namespace
 
 const twitch::AppSettings& settings() noexcept { return loaded(); }
+
+bool settings_read() noexcept {
+  loaded();
+  return g_loaded;
+}
 
 void set_quality(const char* name) noexcept {
   try {
@@ -94,6 +88,7 @@ void set_chat_text_size(twitch::ChatTextSize size) noexcept { loaded().chatTextS
 void set_third_party_emotes(bool on) noexcept { loaded().thirdPartyEmotes = on; }
 void set_live_notifications(bool on) noexcept { loaded().liveNotifications = on; }
 void set_home_preview(bool on) noexcept { loaded().homePreview = on; }
+void set_check_for_updates(bool on) noexcept { loaded().checkForUpdates = on; }
 
 void set_browse_language(const std::string& code) noexcept {
   try {
@@ -131,39 +126,24 @@ bool save_settings(const twitch::AppSettings& s) noexcept {
     stored() = s;
     if (!evo_jailbreak_is_open()) return false;
 
-    // evo_data_path() reuses a static buffer, so the .tmp path is copied out
-    // before the second call asks for the real one.
-    char tmpPath[256];
+    // evo_data_path() reuses one buffer: each path is copied out in turn.
+    char tmpPath[256], path[256], oldPath[256];
     snprintf(tmpPath, sizeof tmpPath, "%s", evo_data_path(kSettingsTmpFile));
+    snprintf(path, sizeof path, "%s", evo_data_path(kSettingsFile));
+    snprintf(oldPath, sizeof oldPath, "%s", evo_data_path(kSettingsOldFile));
 
     const std::string json = twitch::serializeSettings(s);
-
-    FILE* f = fopen(tmpPath, "wb");
-    if (!f) {
-      evo_log_warn("twitch: could not open %s to save settings", tmpPath);
+    if (!datafile::save(tmpPath, path, oldPath, json, "the settings", g_save_failing)) {
+      if (!g_save_failing) evo_log_warn("twitch: the settings aren't saved, the next save tries again");
+      g_save_failing = true;
       return false;
     }
-    const size_t written = fwrite(json.data(), 1, json.size(), f);
-    fflush(f);
-    fclose(f);
-    if (written != json.size()) {
-      evo_log_warn("twitch: short write saving settings to %s", tmpPath);
-      return false;
-    }
-
-    const char* finalPath = evo_data_path(kSettingsFile);
-    if (rename(tmpPath, finalPath) != 0) {
-      // Same recovery as evo_usb_remote.c: drop the old file and retry once
-      // before giving up.
-      remove(finalPath);
-      if (rename(tmpPath, finalPath) != 0) {
-        evo_log_warn("twitch: could not move %s to %s", tmpPath, finalPath);
-        return false;
-      }
-    }
+    if (g_save_failing) evo_log("twitch: saved the settings after all");
+    g_save_failing = false;
     return true;
   } catch (...) {
-    evo_log_warn("twitch: save_settings failed with an exception");
+    if (!g_save_failing) evo_log_warn("twitch: save_settings failed with an exception");
+    g_save_failing = true;
     return false;
   }
 }

@@ -2,16 +2,20 @@
 //
 // State lives in file-scope static storage, placement-new'd on first use and
 // never destroyed (as in evo_twitch_settings.cpp). The writer is a detached
-// worker per save: it owns a heap copy of the store and the two paths,
-// serializes the copy, writes the .tmp file (flushed to the disk), renames it
-// and clears g_writing. The main thread never starts a second one while
-// g_writing is set; it marks the save pending and progress_frame() starts it
-// once the first is done. progress_save_now() waits for it, then writes on
-// the calling thread.
+// worker per save: it owns a heap copy of the store and the paths,
+// serializes the copy, writes the file (evo_twitch_file.h), notes a failure in
+// g_write_failed and clears g_writing. The main thread never starts a second
+// one while g_writing is set; it marks the save pending and progress_frame()
+// starts it once the first is done. progress_save_now() waits for it, then
+// writes on the calling thread.
+//
+// A write that fails leaves the store dirty, so it is written again: by the
+// next progress_save(), by progress_save_now(), or by progress_frame() on its
+// own after a pause (1 s, doubling up to 30 s). The failure is logged once
+// until a write works again.
 
 #include "evo_twitch_progress.h"
 
-#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -28,6 +32,7 @@
 #include "evo_boot_log.h"
 #include "evo_data_path.h"
 #include "evo_jailbreak.h"
+#include "evo_twitch_file.h"
 #include "twitch/progress.hpp"
 #include "twitch/videos.hpp"  // ageText
 
@@ -37,10 +42,13 @@ namespace {
 
 constexpr const char* kProgressFile = "twitch_progress.json";
 constexpr const char* kProgressTmpFile = "twitch_progress.json.tmp";
+constexpr const char* kProgressOldFile = "twitch_progress.json.old";
 // 200 entries of a few hundred bytes each; anything much bigger isn't ours.
 constexpr size_t kMaxProgressBytes = 1024 * 1024;
 constexpr int kContinueMax = 20;
 constexpr size_t kWriterStack = 256 * 1024;
+constexpr unsigned long long kRetryMs = 1000;  // the first pause before a failed write goes again
+constexpr unsigned long long kMaxRetryMs = 30000;
 
 struct State {
   twitch::ProgressStore store;
@@ -48,14 +56,19 @@ struct State {
   std::unordered_map<std::string, size_t> index;  // id -> entries[]
   std::vector<VideoProgress> continueList;
   unsigned revision = 0;
-  bool loaded = false;  // the file has been read (or tried) once
-  bool dirty = false;   // changed since the last write began
-  bool pending = false; // a save waits for the writer
+  bool loaded = false;   // the file has been read (or tried) once
+  bool dirty = false;    // not on the disk yet: changed since the last write began, or that write failed
+  bool pending = false;  // a save waits for the writer
+  bool inFlight = false; // the writer has a write whose outcome isn't taken yet
+  bool failing = false;  // the last write failed (logged once until one works)
+  unsigned long long retryAt = 0;  // datafile::nowMs(): progress_frame() writes again then; 0 = not due
+  unsigned long long retryMs = kRetryMs;
 };
 
 alignas(State) unsigned char g_storage[sizeof(State)];
 State* g_state = nullptr;
 std::atomic<bool> g_writing{false};
+std::atomic<bool> g_write_failed{false};  // set by the writer before it clears g_writing
 
 State& rawState() noexcept {
   if (!g_state) g_state = new (g_storage) State();
@@ -107,27 +120,17 @@ void rebuild(State& s) {
   ++s.revision;
 }
 
-void readFile(const char* path, std::string& out) {
-  out.clear();
-  FILE* f = fopen(path, "rb");
-  if (!f) return;
-  char buf[4096];
-  size_t n;
-  while (out.size() < kMaxProgressBytes && (n = fread(buf, 1, sizeof buf, f)) > 0) {
-    const size_t room = kMaxProgressBytes - out.size();
-    out.append(buf, n < room ? n : room);
-  }
-  fclose(f);
-}
-
 // The state, with the file read first if that is due.
 State& state() noexcept {
   State& s = rawState();
   if (s.loaded || !evo_jailbreak_is_open()) return s;
   s.loaded = true;
   try {
+    // evo_data_path() reuses one buffer: each path is copied out in turn.
+    char oldPath[256];
+    snprintf(oldPath, sizeof oldPath, "%s", evo_data_path(kProgressOldFile));
     std::string json;
-    readFile(evo_data_path(kProgressFile), json);
+    datafile::read(evo_data_path(kProgressFile), oldPath, json, kMaxProgressBytes);
     twitch::ProgressStore fromFile = twitch::parseProgress(json);
     // Anything recorded before the sandbox opened is newer than the file.
     for (auto it = s.store.entries().rbegin(); it != s.store.entries().rend(); ++it) fromFile.record(*it);
@@ -149,8 +152,10 @@ long long unixNow() noexcept {
 
 struct WriteJob {
   twitch::ProgressStore store;  // a copy, serialized on the writer
+  bool quiet = false;           // a failure is already logged: don't log this one's details
   char tmpPath[256];
   char finalPath[256];
+  char oldPath[256];
 };
 
 // A job for the store as it is now, or nullptr when there is no memory.
@@ -164,59 +169,71 @@ WriteJob* makeJob(const State& s) noexcept {
     delete job;
     return nullptr;
   }
+  job->quiet = s.failing;
   // evo_data_path() reuses one buffer: each path is copied out in turn.
   snprintf(job->tmpPath, sizeof job->tmpPath, "%s", evo_data_path(kProgressTmpFile));
   snprintf(job->finalPath, sizeof job->finalPath, "%s", evo_data_path(kProgressFile));
+  snprintf(job->oldPath, sizeof job->oldPath, "%s", evo_data_path(kProgressOldFile));
   return job;
 }
 
-// Serializes the job's store and writes it to the .tmp file, flushed to the
-// disk, then renames that over the old file: a crash or a power cut leaves
-// the old file or the new one. True when the new one is in place. Any thread.
+// Serializes the job's store and saves it (evo_twitch_file.h): a crash, a
+// power cut or a full disk leaves the old file or the new one. True when the
+// new one is in place. Any thread.
 bool writeJob(const WriteJob& job) noexcept {
   std::string text;
   try {
     text = twitch::serializeProgress(job.store);
   } catch (...) {
-    evo_log_warn("twitch: could not serialize the watch progress");
+    if (!job.quiet) evo_log_warn("twitch: could not serialize the watch progress");
     return false;
   }
-  FILE* f = fopen(job.tmpPath, "wb");
-  if (!f) {
-    evo_log_warn("twitch: could not open %s to save the watch progress", job.tmpPath);
-    return false;
-  }
-  bool ok = fwrite(text.data(), 1, text.size(), f) == text.size() && fflush(f) == 0;
-  // A file system without fsync says EINVAL or ENOTSUP: nothing to do then.
-  if (ok && fsync(fileno(f)) != 0 && errno != EINVAL && errno != ENOTSUP)
-    evo_log_warn("twitch: fsync of %s failed (errno %d)", job.tmpPath, errno);
-  ok = fclose(f) == 0 && ok;
-  if (!ok) {
-    evo_log_warn("twitch: short write saving the watch progress to %s", job.tmpPath);
-    remove(job.tmpPath);
-    return false;
-  }
-  if (rename(job.tmpPath, job.finalPath) == 0) return true;
-  // As evo_twitch_settings.cpp: drop the old file and try once more.
-  remove(job.finalPath);
-  if (rename(job.tmpPath, job.finalPath) == 0) return true;
-  evo_log_warn("twitch: could not move %s to %s", job.tmpPath, job.finalPath);
-  return false;
+  return datafile::save(job.tmpPath, job.finalPath, job.oldPath, text, "the watch progress", job.quiet);
 }
 
 // The writer thread. Owns the job.
 void* writer(void* arg) {
   WriteJob* job = static_cast<WriteJob*>(arg);
-  writeJob(*job);
+  if (!writeJob(*job)) g_write_failed = true;
   delete job;
   g_writing = false;
   return nullptr;
 }
 
-// Starts the writer with the store as it is now. False when it didn't start.
+// After every write. A failed one leaves the store dirty, to be written again
+// by the next progress_save(), progress_save_now(), or progress_frame() once
+// the pause is over. Main thread.
+void outcome(State& s, bool ok) noexcept {
+  if (ok) {
+    if (s.failing) evo_log("twitch: saved the watch progress after all");
+    s.failing = false;
+    s.retryAt = 0;
+    s.retryMs = kRetryMs;
+    return;
+  }
+  s.dirty = true;
+  if (!s.failing) evo_log_warn("twitch: the watch progress isn't saved yet, trying again");
+  s.failing = true;
+  s.retryAt = datafile::nowMs() + s.retryMs;
+  s.retryMs = s.retryMs * 2 > kMaxRetryMs ? kMaxRetryMs : s.retryMs * 2;
+}
+
+// The outcome of the writer's last write, once it is done. Main thread.
+void collect(State& s) noexcept {
+  if (!s.inFlight || g_writing.load()) return;
+  s.inFlight = false;
+  outcome(s, !g_write_failed.exchange(false));
+}
+
+// Starts the writer with the store as it is now. False when it didn't start:
+// the store stays dirty, and is tried again after a pause.
 bool startWrite(State& s) {
+  collect(s);
   WriteJob* job = makeJob(s);
-  if (!job) return false;
+  if (!job) {
+    outcome(s, false);
+    return false;
+  }
   g_writing = true;
   pthread_attr_t attr;
   pthread_attr_init(&attr);
@@ -229,9 +246,12 @@ bool startWrite(State& s) {
     evo_log_warn("twitch: could not start the progress writer (rc=%d)", rc);
     delete job;
     g_writing = false;
+    outcome(s, false);
     return false;
   }
   s.dirty = false;
+  s.inFlight = true;
+  s.retryAt = 0;
   return true;
 }
 
@@ -310,6 +330,7 @@ void progress_clear() noexcept {
 bool progress_save() noexcept {
   try {
     State& s = state();
+    collect(s);  // a write that failed is due again
     if (!s.dirty || !evo_jailbreak_is_open()) return false;
     if (g_writing.load()) {
       s.pending = true;
@@ -332,6 +353,7 @@ bool progress_save_now() noexcept {
       evo_log_warn("twitch: the progress writer is still busy after 3 s, not saving again");
       return false;
     }
+    collect(s);  // a write that failed is written here
     s.pending = false;
     if (!s.dirty || !evo_jailbreak_is_open()) return false;
     WriteJob* job = makeJob(s);
@@ -339,6 +361,7 @@ bool progress_save_now() noexcept {
     s.dirty = false;
     const bool ok = writeJob(*job);
     delete job;
+    outcome(s, ok);
     return ok;
   } catch (...) {
     return false;
@@ -347,6 +370,12 @@ bool progress_save_now() noexcept {
 
 void progress_frame() noexcept {
   State& s = rawState();
+  collect(s);
+  // A write that failed goes again once its pause is over.
+  if (s.retryAt != 0 && datafile::nowMs() >= s.retryAt) {
+    s.retryAt = 0;
+    if (s.dirty) s.pending = true;
+  }
   if (!s.pending || g_writing.load()) return;
   s.pending = false;
   try {

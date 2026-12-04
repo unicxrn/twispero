@@ -107,9 +107,11 @@
 //                               the closest one to the quality asked for
 // with the same one-at-a-time rule, the same stand-downs and the same checks
 // before the start. The source they start is "twitch-vod" or "twitch-clip",
-// not live, so EVO's timeline and seek work and chat (which follows only
-// "twitch") stays closed. A video starts where it was left
-// (evo_twitch_progress.h), and a quality switch of a video or clip carries
+// not live, so EVO's timeline and seek work and live chat (which follows
+// only "twitch") stays closed; a video's chat is replayed instead
+// (evo_twitch_replay.h), which Application feeds from the controller. A
+// video starts where it was left (evo_twitch_progress.h), and a quality
+// switch of a video or clip carries
 // on from the position it had when the player was left: both through
 // startPlaybackSource()'s resume offset (a paused one is paused again once
 // its first picture is up, see pauseTick()). While
@@ -120,6 +122,15 @@
 // thread before they stop playback (evo_twitch_launcher_save_progress). A
 // broadcast still being recorded has no length yet: the player treats it as
 // live, it saves nothing, and its quality doesn't switch.
+//
+// A video's chapters (evo_twitch_chapters()) are looked up on a third
+// worker, sent out when its start worker is (onResolved()), so playback never
+// waits for them. One at a time: a video started while the last one's lookup
+// is still out waits for it, and the pump drops that one when it is back and
+// sends the new one (chaptersTick()). The worker only makes the GQL call;
+// the pump joins it and keeps what it found. A failure is logged and leaves
+// the video with none. A quality switch keeps them (they are kept by the
+// video's id).
 //
 // Home's live picture (Kind::Preview, evo_twitch_preview()) takes the same
 // path as a play request, with these differences:
@@ -208,8 +219,9 @@ constexpr const char* kChannelNotFound = "Channel not found";
 // And for a video or clip, that one is gone (deleted, or never was).
 constexpr const char* kVideoGone = "This video is gone";
 constexpr const char* kClipGone = "This clip is gone";
-// What PlaybackSource::provider says for each kind of stream. Chat and the
-// side-by-side layout follow "twitch" only (evo_twitch_chat_mode.h).
+// What PlaybackSource::provider says for each kind of stream. Live chat
+// follows "twitch" only, a video's chat replay "twitch-vod", and the
+// side-by-side layout both (evo_twitch_chat_mode.h).
 constexpr const char* kProviderLive = "twitch";
 constexpr const char* kProviderVideo = "twitch-vod";
 constexpr const char* kProviderClip = "twitch-clip";
@@ -380,6 +392,23 @@ struct Watching {
 };
 Watching g_watch;
 bool recordWatched(Watching& w);  // below, with progressTick()
+
+// A video's chapters (evo_twitch_chapters(), see the top of the file). The
+// main thread's copy: the video they are for, and whether their lookup is
+// still out. The worker's own copy, filled on its stack, is handed over in
+// g_chap_box; pthread_join() orders the two.
+struct Chapters {
+  char item[96];  // the video's id, "" for none
+  bool loading;   // its lookup isn't back yet
+  int count;
+  evo_twitch_chapter_t rows[EVO_TWITCH_CHAPTER_MAX];
+};
+Chapters g_chapters;
+pthread_t g_chap_thread;
+bool g_chap_running = false;  // main thread: a chapters worker is out and not joined yet
+char g_chap_req[96];          // its video, written before the spawn
+Chapters g_chap_box;          // what it found, written before g_chap_done
+std::atomic<bool> g_chap_done{false};
 
 bool spawn(pthread_t* thread, void* (*fn)(void*), void* arg) {
   pthread_attr_t attr;
@@ -903,6 +932,80 @@ void* startWorker(void* arg) {
   return nullptr;
 }
 
+// ---- Chapters worker: one GQL call for a video's chapters ----
+
+void* chaptersWorker(void*) {
+  Chapters found;
+  memset(&found, 0, sizeof found);
+  memcpy(found.item, g_chap_req, sizeof found.item);
+  if (evoTwitchWorkerCheck()) {
+    char why[256];
+    const char* user = evoTwitchRun(
+        [&found] {
+          twitch::GqlClient gql(evoTwitchHttp());
+          const std::vector<twitch::VideoChapter> chapters = twitch::fetchVideoChapters(gql, found.item);
+          for (const twitch::VideoChapter& c : chapters) {
+            if (found.count >= EVO_TWITCH_CHAPTER_MAX) break;
+            evo_twitch_chapter_t& row = found.rows[found.count++];
+            copyUtf8(row.title, sizeof row.title, c.title);
+            row.start = c.startSeconds;
+            row.length = c.lengthSeconds;
+          }
+          if (chapters.size() > static_cast<size_t>(EVO_TWITCH_CHAPTER_MAX))
+            evo_log_warn("twitch: video %s: %d chapters, keeping the first %d", found.item,
+                         static_cast<int>(chapters.size()), EVO_TWITCH_CHAPTER_MAX);
+        },
+        why, sizeof why);
+    if (user) {
+      found.count = 0;
+      evo_log_warn("twitch: video %s: no chapters (%s)", found.item, why);
+    } else {
+      evo_log("twitch: video %s: %d chapters", found.item, found.count);
+    }
+  }
+  memcpy(&g_chap_box, &found, sizeof found);
+  g_chap_done = true;
+  return nullptr;
+}
+
+// Sends the chapters worker out for `id`. False (logged) when the thread
+// won't start.
+bool spawnChapters(const char* id) {
+  copyUtf8(g_chap_req, sizeof g_chap_req, id);
+  g_chap_done = false;
+  if (!spawn(&g_chap_thread, chaptersWorker, nullptr)) {
+    evo_log_error("twitch: video %s: the chapters thread would not start", id);
+    return false;
+  }
+  g_chap_running = true;
+  return true;
+}
+
+// A video starts: its chapters are looked up beside the start, so playback
+// never waits for them. A lookup for the last video that is still out goes
+// first, and chaptersTick() asks for this one once it is back.
+void requestChapters(const char* id) {
+  memset(&g_chapters, 0, sizeof g_chapters);
+  copyUtf8(g_chapters.item, sizeof g_chapters.item, id);
+  g_chapters.loading = true;
+  if (!g_chap_running && !spawnChapters(id)) g_chapters.loading = false;
+}
+
+// Once per frame: a lookup that is back is joined, and kept if it is for the
+// video wanted now; if another one was wanted meanwhile, it goes out next.
+void chaptersTick() {
+  if (!g_chap_running || !g_chap_done.load()) return;
+  pthread_join(g_chap_thread, nullptr);
+  g_chap_running = false;
+  if (g_chapters.loading && strcmp(g_chap_box.item, g_chapters.item) == 0) {
+    memcpy(&g_chapters, &g_chap_box, sizeof g_chapters);
+    g_chapters.loading = false;
+    return;
+  }
+  evo_log("twitch: video %s: its chapters came back after it was left, dropped", g_chap_box.item);
+  if (g_chapters.loading && !spawnChapters(g_chapters.item)) g_chapters.loading = false;
+}
+
 // ---- Main thread ----
 
 // Spawns the resolve worker for a play request, a video or clip, or a quality
@@ -1366,6 +1469,8 @@ void onResolved() {
     evo_log("twitch: starting playback of %s at %d s", box.item, resume);
   else
     evo_log("twitch: starting playback of %s", box.item);
+  // Beside the start, on a worker of their own (a quality switch keeps them).
+  if (media == Media::Video) requestChapters(box.item);
   char note[160];
   snprintf(note, sizeof note, "Starting %s%s", box.name, kEllipsis);
   showToast(note);
@@ -1944,12 +2049,14 @@ extern "C" void evo_twitch_launcher_pump(void) noexcept {
   if (g_in_pump) return;
   // Every frame, whatever the phase: the pause a quality switch carries
   // over, a video's position for its progress, Home's picture if it died,
-  // and a history save that waited for the one before it.
+  // a history save that waited for the one before it, and a video's
+  // chapters once they are back.
   try {
     pauseTick();
     progressTick();
     previewTick();
     evo_twitch::history_frame();
+    chaptersTick();
   } catch (...) {
     evo_log_error("twitch: progress tick failed");
   }
@@ -1970,9 +2077,11 @@ extern "C" void evo_twitch_launcher_pump(void) noexcept {
 
 extern "C" void evo_twitch_launcher_save_progress(void) noexcept {
   try {
-    // The controller can't be read while the start worker is inside it.
-    if (evo_twitch_launcher_busy()) return;
-    progressTick();  // where the video is now, without waiting for the 15 s
+    // Where the video is now, without waiting for the 15 s. The controller
+    // can't be read while the start worker is inside it: progressTick() leaves
+    // it alone then, and the position the last frame saw is what is saved. The
+    // files are written either way; neither touches the controller.
+    progressTick();
     Watching& w = g_watch;
     if (w.active && w.position != w.saved && recordWatched(w))
       evo_log("twitch: video %s: saved at %d of %d s on the way out", w.id, static_cast<int>(w.position),
@@ -1984,7 +2093,8 @@ extern "C" void evo_twitch_launcher_save_progress(void) noexcept {
   }
 }
 
-bool evoTwitchLauncherIdle() noexcept { return g_phase == Phase::Idle && !g_pending; }
+// A video's chapters lookup counts as a lookup in flight.
+bool evoTwitchLauncherIdle() noexcept { return g_phase == Phase::Idle && !g_pending && !g_chap_running; }
 
 void evoTwitchPreviewForgetFailures() noexcept {
   g_preview_failures = 0;
@@ -2086,6 +2196,45 @@ extern "C" int evo_twitch_switch_quality(const char* name) noexcept {
     evo_log_error("twitch: quality switch failed");
     return 0;
   }
+}
+
+namespace {
+
+// The chapters kept are the playing video's, and it plays (or is paused).
+// Never reads the controller while the start worker is inside it.
+bool chaptersForPlaying() {
+  if (evo_twitch_launcher_busy() || g_playing.media != Media::Video) return false;
+  if (strcmp(g_chapters.item, g_playing.item) != 0) return false;
+  return ownStreamPlaying(evo::Application::getInstance().getPlaybackController());
+}
+
+}  // namespace
+
+extern "C" int evo_twitch_chapters(const evo_twitch_chapter_t** list) noexcept {
+  if (list) *list = nullptr;
+  try {
+    if (g_chapters.loading || g_chapters.count <= 0 || !chaptersForPlaying()) return 0;
+    if (list) *list = g_chapters.rows;
+    return g_chapters.count;
+  } catch (...) {
+    return 0;
+  }
+}
+
+extern "C" int evo_twitch_chapters_loading(void) noexcept {
+  try {
+    return g_chapters.loading && chaptersForPlaying() ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+extern "C" int evo_twitch_chapter_at(double seconds) noexcept {
+  const evo_twitch_chapter_t* list = nullptr;
+  const int count = evo_twitch_chapters(&list);
+  int at = -1;
+  for (int i = 0; i < count && list[i].start <= seconds; ++i) at = i;
+  return at;
 }
 
 extern "C" const char* evo_twitch_launcher_switching_channel(void) noexcept {

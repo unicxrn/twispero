@@ -883,13 +883,23 @@ static int execute_http(const char *method,
             snprintf(host_hdr, sizeof host_hdr, "Host: %s:%d\r\n", host, port);
         }
 
+        /* Ours unless the caller names its own (the update check does). */
+        int caller_agent = 0;
+        for (int i = 0; headers && i < header_count; i++) {
+            if (header_goes_out(headers[i], cross_host, flags) &&
+                header_is(headers[i], "User-Agent")) {
+                caller_agent = 1;
+                break;
+            }
+        }
         if (dynbuf_append_fmt(&req_buf,
                               "%s %s HTTP/1.1\r\n"
                               "%s"
-                              "User-Agent: EVOPlayer-PS5/" EVO_PLAYER_VERSION "\r\n"
+                              "%s"
                               "Accept: */*\r\n"
                               "Connection: close\r\n",
-                              current_method, path, host_hdr) != 0) {
+                              current_method, path, host_hdr,
+                              caller_agent ? "" : "User-Agent: EVOPlayer-PS5/" EVO_PLAYER_VERSION "\r\n") != 0) {
             build_err = 1;
         }
 

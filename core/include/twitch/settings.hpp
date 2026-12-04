@@ -33,6 +33,7 @@ struct AppSettings {
   bool thirdPartyEmotes = true;  // 7TV, BetterTTV and FrankerFaceZ emotes in chat
   bool liveNotifications = true;  // a note when a followed channel goes live
   bool homePreview = true;        // Home's hero plays its stream, muted
+  bool checkForUpdates = true;    // ask the homebrew store for a newer release once a run (update.hpp)
   // Browse's stream language (kBrowseLanguages). "" is every language.
   std::string browseLanguage;
 };

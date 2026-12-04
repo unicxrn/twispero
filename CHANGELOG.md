@@ -2,6 +2,30 @@
 
 What changed in each release of Twispero. The newest is at the top.
 
+## 1.2.0 (beta 1)
+
+Chat replay and chapters on past broadcasts, an update check, and fixes for flickering on 120 Hz TVs and for channel video lists that stopped at 30.
+
+### Added
+
+- Chat replay on past broadcasts and highlights. R1 puts it next to the video or over it, like live chat, and it follows the video when you skip. It starts once a broadcast has ended.
+- Chapters on past broadcasts that changed games. L1 lists them, X jumps to one, and the controls show the game you're in.
+- An update check. Once per launch the app asks the homebrew store whether a newer version is out, and says so in a note and on the About screen. Settings > Twitch can turn it off.
+
+### Fixed
+
+- Flickering on 120 Hz TVs with VRR on, including "Use VRR in unsupported games" (#4). The app no longer asks for VRR. Thanks to hbashton for reporting it.
+- A channel's Videos and Clips tabs stopped at 30 with "Twitch didn't answer as expected". Twitch no longer lets apps load the next page, so the app loads the latest 100 at once.
+- With 720p as the default quality, channels that only offer 720p60 played at 480p. They play at 720p60 now.
+- A stream or video Twitch won't play now says why, such as not being available in your region or being for subscribers only.
+- A channel page failed as a whole when Twitch couldn't send one detail, like the follower count.
+- Logged out, Up and Down in the player paused chat for 30 seconds. Now they don't, and L1 says to log in.
+- "Chat paused" showed when nothing was paused, and "Back online" could show at the start of the next stream.
+- A reply that failed to send came back as a plain message. Triangle brings it back as the same reply now.
+- "Message not sent" could give the wrong reason if the chat's mode changed in the meantime.
+- Settings, watch history and progress could be lost after a crash or with a full disk. They're saved safely now, and a save that fails is tried again.
+- Without the jailbreak's storage access, the login screen said "Checking" forever. It now says what's wrong, and so do Settings and Following.
+
 ## 1.1.0
 
 A live picture on Home, a stream language filter and chat replies, plus fixes for a crash when closing from the PS button menu and for sound and picture going out of sync.

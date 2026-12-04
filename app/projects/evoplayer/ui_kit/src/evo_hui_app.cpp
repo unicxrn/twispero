@@ -389,13 +389,20 @@ struct Kit
 
     hui::gfx::DrawList scratch;
     hui::gfx::DrawList overlay_scratch;
+    /* What evo_hui_dev_focus_json() returns: valid until its next call. */
+    std::string focus_json;
 };
+
+/* A plain pointer, not a function-local static (the app's rule): main thread
+ * only, like everything here. */
+Kit *g_kit = nullptr;
 
 Kit &kit()
 {
     /* Never destroyed: shutdown is explicit, like EvoRmlApp's. */
-    static Kit *k = new Kit();
-    return *k;
+    if (!g_kit)
+        g_kit = new Kit();
+    return *g_kit;
 }
 
 } // namespace
@@ -503,7 +510,7 @@ const char *evo_hui_dev_focus_json(const char **screen_doc)
         has = k.twitch_login.focus(&f);
     else if (!has && k.drawn_last_frame == Screen::twitch_chat)
         has = k.twitch_chat.focus(&f);
-    static std::string o;
+    std::string &o = k.focus_json;
     o.clear();
     if (!has)
     {

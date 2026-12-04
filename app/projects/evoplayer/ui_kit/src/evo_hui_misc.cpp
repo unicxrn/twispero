@@ -264,6 +264,7 @@ void AboutScreen::set(const evo_rmlui_about_params_t &p)
     app_name_ = str(p.app_name);
     version_ = str(p.version);
     title_id_ = str(p.build_tag);
+    update_note_ = str(p.update_note);
     rail_focused_ = p.action_focused == 0;
 }
 
@@ -318,7 +319,14 @@ void AboutScreen::draw(DrawList &list, const Context &ctx) const
         std::string line = "Version " + version_;
         if (!title_id_.empty())
             line += " \xC2\xB7 " + title_id_;
-        ui::text(list, fonts.regular, line, kNameX, 184, 26, p.text_muted);
+        float x = kNameX + ui::text(list, fonts.regular, line, kNameX, 184, 26, p.text_muted);
+        /* The update check found a newer release: said at the end of the
+         * line, in the accent. */
+        if (!update_note_.empty())
+        {
+            x += ui::text(list, fonts.regular, " \xC2\xB7 ", x, 184, 26, p.text_muted);
+            ui::text(list, fonts.semibold, update_note_, x, 184, 26, p.accent_alt);
+        }
         ui::text(list, fonts.regular, std::string(about::kBasedOn) + " " + about::kNotAffiliated, kNameX, 232, kText,
                  p.text.with_alpha(0.78f));
         list.pop_transform();

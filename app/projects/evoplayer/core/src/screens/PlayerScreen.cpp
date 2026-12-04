@@ -1,4 +1,5 @@
 #include "evo/screens/PlayerScreen.hpp"
+#include "evo/screens/AudioTrackPickerScreen.hpp"
 #include "evo/Application.hpp"
 #include "evo_rmlui_bridge.h"
 #include "evo_playback.h"
@@ -20,6 +21,7 @@
 #include "evo_twitch_chat.h"
 #include "evo_twitch_chat_mode.h"
 #include "evo_twitch_clip.h"
+#include "evo_twitch_replay.h"
 #include "evo_twitch_settings.h"
 #include "twitch/qr.hpp"
 #include "evo_keyboard.h"
@@ -156,6 +158,22 @@ bool virtualKeyboardUp() {
     return evo_keyboard_is_open() && !evo_keyboard_is_native_active();
 }
 
+/* Logged in to Twitch, so a chat message can go out. Otherwise false, and
+ * with sayWhy a toast says why not. */
+bool chatLoginReady(bool sayWhy) {
+    const evo_twitch::AuthState state = evo_twitch::auth_view().state;
+    if (state == evo_twitch::AuthState::LoggedIn) return true;
+    if (!sayWhy) return false;
+    if (state == evo_twitch::AuthState::Unknown) {
+        /* auth.json isn't read yet: a moment after start, or until the
+         * sandbox opens. */
+        toast("Checking your Twitch login", nullptr);
+    } else {
+        toast("Log in under Settings to chat", nullptr);
+    }
+    return false;
+}
+
 /* A Twitch stream is playing (live: it has chat). Never asked while the
  * launcher's worker is starting one: the controller has no locking
  * (evo_twitch.h). */
@@ -166,11 +184,21 @@ bool twitchPlaying(IPlaybackController* playback) {
 }
 
 /* A Twitch past broadcast, highlight, upload or clip is playing: a timeline
- * and no chat. The same rule. */
+ * and no live chat. The same rule. */
 bool twitchVideoPlaying(IPlaybackController* playback) {
     if (!playback || evo_twitch_launcher_busy()) return false;
     const PlaybackSource* src = playback->currentSource();
     return src && evo_twitch::is_twitch_video_source(src->provider, src->item_id);
+}
+
+/* One of those whose chat is replayed beside it (evo_twitch_replay.h): a
+ * past broadcast, highlight or upload, not a clip and not a broadcast still
+ * being recorded. R1 and the chat panel work as for a stream. The same
+ * rule. */
+bool twitchReplayPlaying(IPlaybackController* playback) {
+    if (!playback || evo_twitch_launcher_busy()) return false;
+    const PlaybackSource* src = playback->currentSource();
+    return src && evo_twitch::is_twitch_replay_source(src->provider, src->item_id, playback->isLiveSource());
 }
 
 /* A count the short way, as the kit writes viewers: 999, 1.2K, 12K, 1.1M. */
@@ -229,6 +257,30 @@ int chatKind(const twitch::ChatLine& line) {
     if (line.notice) return EVO_HUI_TWITCH_CHAT_NOTICE;
     if (line.action) return EVO_HUI_TWITCH_CHAT_ACTION;
     return EVO_HUI_TWITCH_CHAT_MESSAGE;
+}
+
+/* L1 on a Twitch video: its chapters over the player, or a toast saying why
+ * not. A clip has none, and L1 stays a swallowed key there. Only while
+ * twitchVideoPlaying() (so never while the launcher's start worker is in the
+ * controller). */
+void openChapters(IPlaybackController* playback, ScreenManager* screenMgr) {
+    if (playback->isScrubbing() || !screenMgr) return;
+    const PlaybackSource* src = playback->currentSource();
+    if (!src || src->provider == "twitch-clip") return;
+    if (evo_twitch_qualities(nullptr) <= 0) {
+        /* Finished, or not one the launcher started (as R2 says it). */
+        toast("The video isn't playing", nullptr);
+    } else if (evo_twitch_chapters_loading()) {
+        toast("Chapters are still loading", nullptr);
+    } else if (evo_twitch_chapters(nullptr) <= 0) {
+        toast("This video has no chapters", nullptr);
+    } else if (playback->isLiveSource()) {
+        /* A broadcast still being recorded: no seeking, as R2 can't switch
+         * its quality (evo_twitch.h). */
+        toast(EVO_TWITCH_CHAPTERS_LOCKED, nullptr);
+    } else {
+        AudioTrackPickerScreen::show(AudioTrackPickerScreen::List::Chapters);
+    }
 }
 
 } // namespace
@@ -297,6 +349,10 @@ void PlayerScreen::onExit() {
      * back with the player. */
     m_clipCardUntilMs = 0;
     m_clipCardFadeFrames = 0;
+    /* "Connection lost" belongs to its stream too: the next one must not
+     * open with a "Back online" (over its own "Resumed at ..."). Still
+     * stalled when the player comes back, it is said again. */
+    m_stallToastShown = false;
     toast_set_bottom(0);  /* the pages' place again */
     StatefulScreen::onExit();
 }
@@ -335,11 +391,12 @@ bool PlayerScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
     }
 
     /* R1 changes the chat while a Twitch stream plays (live: R1 has nothing
-     * else to do there): beside the video, over it, off. Before the controls'
-     * timer, so it doesn't bring the OSD up. The change holds at once; the
-     * file is written once the presses stop (update) or the player is left
-     * (onExit). */
-    if ((pressed & PadButtons::R1) && twitchPlaying(playback)) {
+     * else to do there), and the chat replay of a Twitch video (whose R1
+     * skips no chapters, see below): beside the video, over it, off. The
+     * same setting for both. Before the controls' timer, so it doesn't bring
+     * the OSD up. The change holds at once; the file is written once the
+     * presses stop (update) or the player is left (onExit). */
+    if ((pressed & PadButtons::R1) && (twitchPlaying(playback) || twitchReplayPlaying(playback))) {
         const twitch::ChatMode mode = twitch::nextChatMode(evo_twitch::settings().chatMode);
         evo_twitch::set_chat_mode(mode);
         resumeChat();  /* a line picked in the old layout */
@@ -352,7 +409,8 @@ bool PlayerScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
     /* Triangle writes to the chat of a Twitch stream, whose aspect stays the
      * Settings default. Before the controls' timer too: the OSD isn't needed
      * for typing. Any other source keeps the aspect below. A reply highlight
-     * stays; Triangle itself is always a new message. */
+     * stays; Triangle itself is always a new message, unless it brings back
+     * a reply that didn't go out. */
     if ((pressed & PadButtons::Triangle) && twitchPlaying(playback)) {
         openChatKeyboard(playback);
         return true;
@@ -362,7 +420,8 @@ bool PlayerScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
      * opens the keyboard to reply to the picked one. Chat has to be on
      * screen; with it off, L1 stays the swallowed live key below. Up and Down
      * bring the controls up too, as they always have (the hint there says
-     * what L1 does). */
+     * what L1 does). Picking is only for replying: logged out, Up and Down
+     * just bring the controls up and L1 says to log in. */
     if (twitchPlaying(playback) && evo_twitch::settings().chatMode != twitch::ChatMode::Off) {
         if (pressed & (PadButtons::Up | PadButtons::Down)) {
             m_controlsLastUsedMs = NowMs();
@@ -382,11 +441,24 @@ bool PlayerScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
     // Scrub hold update
     playback->updateScrubHold(held);
 
-    /* A Twitch video or clip: no chat (R1, Triangle) and no chapters (L1),
-     * and its aspect stays the Settings default like a stream's. Left/Right
-     * seek below, Cross pauses. */
+    /* A Twitch video or clip: L1 lists a video's chapters (Twitch's, not the
+     * file's: EVO's own chapter jump below never runs for one). R1 got a
+     * video with its chat replay above; a clip has no chat, and a broadcast
+     * still being recorded says why its chat waits. Nothing to write to
+     * (Triangle), and its aspect stays the Settings default like a stream's.
+     * Left/Right seek below, Cross pauses. */
     const bool twitchVideo = twitchVideoPlaying(playback);
-    if (twitchVideo && (pressed & (PadButtons::L1 | PadButtons::R1 | PadButtons::Triangle)))
+    if (twitchVideo && (pressed & PadButtons::L1)) {
+        openChapters(playback, screenMgr);
+        return true;
+    }
+    if (twitchVideo && (pressed & PadButtons::R1)) {
+        const PlaybackSource* src = playback->currentSource();
+        if (src && src->provider == "twitch-vod" && playback->isLiveSource())
+            toast(EVO_TWITCH_REPLAY_LOCKED, nullptr);
+        return true;
+    }
+    if (twitchVideo && (pressed & PadButtons::Triangle))
         return true;
 
     if (pressed & PadButtons::Cross) {
@@ -451,7 +523,7 @@ bool PlayerScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
                  * couldn't keep its place (evo_twitch.h). */
                 toast(EVO_TWITCH_QUALITY_LOCKED, nullptr);
             } else if (qualities > 1) {
-                screenMgr->navigateTo(ScreenId::AudioTrackPicker);
+                AudioTrackPickerScreen::show(AudioTrackPickerScreen::List::Quality);
             } else if (qualities == 1) {
                 std::snprintf(note, sizeof note, "This %s has no other qualities", what);
                 toast(note, nullptr);
@@ -494,7 +566,6 @@ long newestReplyable(const std::deque<twitch::ChatLine>& lines, long from) {
 void PlayerScreen::pauseChat(const std::deque<twitch::ChatLine>& live) {
     const std::size_t n = std::min(live.size(), kChatLines);
     m_pausedLines.assign(live.end() - static_cast<std::ptrdiff_t>(n), live.end());
-    toast("Chat paused", "Up and Down pick a message, L1 replies to it");
 }
 
 void PlayerScreen::pickChatLine(const twitch::ChatLine& line) {
@@ -514,10 +585,11 @@ bool PlayerScreen::startChatPick() {
     pauseChat(view.log->lines());
     const long i = newestReplyable(m_pausedLines, static_cast<long>(m_pausedLines.size()) - 1);
     if (i < 0) {
-        resumeChat();
+        resumeChat();  /* nothing to pick (a quiet chat): it never paused */
         return false;
     }
     pickChatLine(m_pausedLines[static_cast<std::size_t>(i)]);
+    toast("Chat paused", "Up and Down pick a message, L1 replies to it");
     return true;
 }
 
@@ -534,6 +606,8 @@ void PlayerScreen::checkReplyChannel() {
 void PlayerScreen::moveChatReply(int dir) {
     checkReplyChannel();
     if (!m_replySerial) {
+        /* Logged out there is nothing to reply with: chat runs on. */
+        if (!chatLoginReady(false)) return;
         /* Up pauses chat on its newest message; Down has nothing to do. */
         if (dir > 0 || !startChatPick()) evo_feedback(EVO_FB_BOUNDARY);
         return;
@@ -563,8 +637,10 @@ void PlayerScreen::moveChatReply(int dir) {
 void PlayerScreen::replyToChat(IPlaybackController* playback) {
     checkReplyChannel();
     /* Nothing picked yet: pause on the newest line first, so a fast chat
-     * can't swap who the reply goes to between the press and the keyboard. */
+     * can't swap who the reply goes to between the press and the keyboard.
+     * Logged out, the toast the keyboard would give instead of a pause. */
     if (!m_replySerial) {
+        if (!chatLoginReady(true)) return;
         if (!startChatPick()) toast("Nothing to reply to", nullptr);
         return;
     }
@@ -594,34 +670,31 @@ std::size_t PlayerScreen::chatWindowEnd(const std::deque<twitch::ChatLine>& line
 
 void PlayerScreen::openChatKeyboard(IPlaybackController* playback, const std::string& replyId,
                                     const std::string& replyName) {
-    const evo_twitch::AuthView& auth = evo_twitch::auth_view();
-    if (auth.state == evo_twitch::AuthState::Unknown) {
-        /* auth.json isn't read yet: a moment after start, or until the
-         * sandbox opens. */
-        toast("Checking your Twitch login", nullptr);
-        return;
-    }
-    if (auth.state != evo_twitch::AuthState::LoggedIn) {
-        toast("Log in under Settings to chat", nullptr);
-        return;
-    }
+    if (!chatLoginReady(true)) return;
     const PlaybackSource* src = playback->currentSource();
     if (!src) return;
-    m_chatSendChannel = src->item_id;
-    m_chatReplyId = replyId;
-    char title[160];
-    if (!replyId.empty())
-        std::snprintf(title, sizeof title, "Reply to %s",
-                      replyName.empty() ? "chat" : replyName.c_str());
-    else
-        std::snprintf(title, sizeof title, "Send a message to %s",
-                      channelName(src->title, src->item_id).c_str());
     /* A message to this channel that didn't go out in the last 2 minutes
      * comes back for another try instead of being typed again. Peeked, not
      * taken: cancelling the keyboard must not lose it. */
-    std::string draft;
+    evo_twitch::ChatDraft draft;
     evo_twitch::chat_peek_draft(src->item_id, &draft);
-    evo_keyboard_open_ex(title, draft.c_str(), kChatMessageMax, EVO_KEYBOARD_ENTER_SEND,
+    m_chatSendChannel = src->item_id;
+    m_chatReplyId = replyId;
+    m_chatReplyName = replyName;
+    if (m_chatReplyId.empty()) {
+        /* Triangle: a reply that didn't go out answers the same line again. A
+         * line picked with L1 wins over it. */
+        m_chatReplyId.swap(draft.replyId);
+        m_chatReplyName.swap(draft.replyName);
+    }
+    char title[160];
+    if (!m_chatReplyId.empty())
+        std::snprintf(title, sizeof title, "Reply to %s",
+                      m_chatReplyName.empty() ? "chat" : m_chatReplyName.c_str());
+    else
+        std::snprintf(title, sizeof title, "Send a message to %s",
+                      channelName(src->title, src->item_id).c_str());
+    evo_keyboard_open_ex(title, draft.text.c_str(), kChatMessageMax, EVO_KEYBOARD_ENTER_SEND,
                          &PlayerScreen::OnChatSubmitted, this);
 }
 
@@ -631,14 +704,17 @@ void PlayerScreen::OnChatSubmitted(const char* text, void* userdata) noexcept {
         if (!self || !text) return;
         /* Only taken now, so it's gone once the user has had another try at
          * it; a fresh failure below keeps a new one on its own. */
-        std::string old;
+        evo_twitch::ChatDraft old;
         evo_twitch::chat_take_draft(self->m_chatSendChannel, &old);
         /* Queued for the send worker; a failure comes back later as a
-         * notice, which Application toasts wherever the user is by then. */
-        const char* refused = evo_twitch::chat_send(self->m_chatSendChannel, text, self->m_chatReplyId);
+         * notice, which Application toasts wherever the user is by then. The
+         * name only goes with the draft, should it fail. */
+        const char* refused = evo_twitch::chat_send(self->m_chatSendChannel, text, self->m_chatReplyId,
+                                                    self->m_chatReplyName);
         /* A message sent, a reply or not: chat goes on, so it shows up. */
         self->resumeChat();
         self->m_chatReplyId.clear();
+        self->m_chatReplyName.clear();
         if (refused) toast_error("Chat", refused);  /* "Message not sent: ..." */
     } catch (...) {
         toast_error("Chat", "Message not sent: something went wrong");
@@ -859,10 +935,12 @@ void PlayerScreen::refreshNowPlaying(IPlaybackController* playback) {
 }
 
 void PlayerScreen::fillTwitchOsd(evo_playback_osd_params_t& p, const PlaybackSource* src, int chatMode,
-                                 bool video) {
+                                 bool video, bool replay) {
     p.twitch = 1;
     p.twitch_video = video ? 1 : 0;
-    p.chat_mode = video ? EVO_OSD_CHAT_OFF : chatMode;
+    p.chat_mode = video && !replay ? EVO_OSD_CHAT_OFF : chatMode;
+    p.chat_replay = video && replay ? 1 : 0;
+    p.chapters = video && evo_twitch_chapters(nullptr) > 0 ? 1 : 0;  /* none for a clip */
     p.can_chat = !video && evo_twitch::auth_view().state == evo_twitch::AuthState::LoggedIn ? 1 : 0;
     /* Logged in: Square makes a clip. A login from before clips gets the
      * hint too; pressing it says to log in again. */
@@ -1004,7 +1082,8 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
      * the same box. */
     const bool twitchStream = twitchPlaying(playback);
     const bool twitchVideo = !twitchStream && twitchVideoPlaying(playback);
-    const twitch::ChatMode chatMode = evo_twitch::chat_mode_drawn(twitchStream);
+    const bool replay = twitchVideo && twitchReplayPlaying(playback);
+    const twitch::ChatMode chatMode = evo_twitch::chat_mode_drawn(twitchStream || replay);
 #if defined(EVO_AGC_DEVICE)
     {
         float ax, ay, aw, ah;
@@ -1038,9 +1117,20 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
     }
 
     /* A video's timeline sits where toasts go: they keep above it while the
-     * controls are up ("Resumed at 1:23:45" comes with them). */
-    toast_set_bottom(m_osdVisibilityAlpha > 0 && twitchVideo && !playback->isLiveSource() ? kToastOverTimeline
-                                                                                           : 0);
+     * controls are up ("Resumed at 1:23:45" comes with them). Beside the
+     * chat panel the OSD is fitted into the video's box, and so is the
+     * timeline. */
+    int toastBottom = 0;
+    if (m_osdVisibilityAlpha > 0 && twitchVideo && !playback->isLiveSource()) {
+        toastBottom = kToastOverTimeline;
+#if defined(EVO_AGC_DEVICE)
+        float ax, ay, aw, ah, scale, dx, dy;
+        evo_twitch::chat_video_box(chatMode, &ax, &ay, &aw, &ah);
+        evo_hui_osd_area_fit(ax, ay, aw, ah, &scale, &dx, &dy);
+        toastBottom = static_cast<int>(static_cast<float>(kToastOverTimeline) * scale + dy);
+#endif
+    }
+    toast_set_bottom(toastBottom);
 
     if (m_osdVisibilityAlpha > 0 && evo_rmlui_is_initialized()) {
         std::string titleStr, metaStr;
@@ -1069,8 +1159,18 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
         p.is_live = playback->isLiveSource() ? 1 : 0;
         p.viewers = -1;
         if (twitchStream || twitchVideo)
-            fillTwitchOsd(p, playback->currentSource(), osdChatMode(chatMode), twitchVideo);
+            fillTwitchOsd(p, playback->currentSource(), osdChatMode(chatMode), twitchVideo, replay);
         p.position_sec = playback->getPositionSeconds();
+        /* A broadcast that changed games: the game at the playhead (its
+         * chapter, Twitch's description of it) instead of the one its card
+         * named. The text stays in the launcher until the next video's
+         * chapters come in, so past this frame's render. */
+        if (twitchVideo) {
+            const evo_twitch_chapter_t* chapters = nullptr;
+            const int count = evo_twitch_chapters(&chapters);
+            const int at = evo_twitch_chapter_at(p.position_sec);
+            if (at >= 0 && at < count && chapters[at].title[0]) p.category = chapters[at].title;
+        }
         p.duration_sec = playback->getDurationSeconds();
         p.percentage = playback->getPercentage();
         p.paused = playback->isPaused() ? 1 : 0;
@@ -1094,8 +1194,9 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
         evo_rmlui_render_playback_osd(framebuffer, width, height);
     }
 
-    /* Twitch chat: beside the video or over it, and over the OSD. */
-    if (twitchStream) {
+    /* Twitch chat, or a video's chat replay: beside the video or over it,
+     * and over the OSD. */
+    if (twitchStream || replay) {
         if (!m_chatHintChecked) {
             m_chatHintChecked = true;
             if (!evo_twitch::settings().chatHintSeen) {
@@ -1107,12 +1208,12 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
             }
         }
     }
-    const PlaybackSource* src = twitchStream ? playback->currentSource() : nullptr;
+    const PlaybackSource* src = (twitchStream || replay) ? playback->currentSource() : nullptr;
     const int chatKitMode = (!src || chatMode == twitch::ChatMode::Off) ? -1
                           : chatMode == twitch::ChatMode::Side ? EVO_HUI_TWITCH_CHAT_SIDE
                                                                : EVO_HUI_TWITCH_CHAT_OVERLAY;
     if (chatKitMode >= 0)
-        renderChat(chatKitMode, src->title, src->item_id, width, height);
+        renderChat(chatKitMode, src->title, src->item_id, width, height, replay);
 
     /* The clip card, over the video, the OSD and chat. */
     if (m_clipCardUntilMs != 0 || m_clipCardFadeFrames > 0)
@@ -1140,8 +1241,8 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
     }
 }
 
-void PlayerScreen::syncChatUrls(bool badgesKnown, const std::deque<twitch::ChatLine>& lines, std::size_t end) {
-    const evo_twitch::ChatView& view = evo_twitch::chat_view();
+void PlayerScreen::syncChatUrls(const twitch::BadgeCatalog& badges, bool badgesKnown,
+                                const std::deque<twitch::ChatLine>& lines, std::size_t end) {
     const std::size_t n = std::min(end, kChatLines);
     const std::size_t first = end - n;
 
@@ -1178,7 +1279,7 @@ void PlayerScreen::syncChatUrls(bool badgesKnown, const std::deque<twitch::ChatL
         if (badgesKnown && !u.badgesKnown) {
             u.badges.clear();
             for (const twitch::Badge& b : line.badges) {
-                std::string url = view.badges->url(b);
+                std::string url = badges.url(b);
                 if (!url.empty()) u.badges.push_back(std::move(url));
             }
             u.badgesKnown = true;
@@ -1188,11 +1289,18 @@ void PlayerScreen::syncChatUrls(bool badgesKnown, const std::deque<twitch::ChatL
 }
 
 void PlayerScreen::renderChat(int kitMode, const std::string& title, const std::string& login, int width,
-                              int height) noexcept {
+                              int height, bool replay) noexcept {
 #if defined(EVO_AGC_DEVICE)
     try {
-        const evo_twitch::ChatView& view = evo_twitch::chat_view();
+        /* A video's chat replay is drawn just as live chat is, from its own
+         * log. Another log: every line is built afresh. */
+        const evo_twitch::ChatView& view = replay ? evo_twitch::chat_replay_view() : evo_twitch::chat_view();
         if (!view.log || !view.badges) return;
+        if (replay != m_chatReplay) {
+            m_chatReplay = replay;
+            m_chatUrls.clear();
+            m_chatSynced = false;
+        }
 
         /* Mentions are found for whoever is logged in; another login (or
          * none) finds them afresh for every line. */
@@ -1208,16 +1316,17 @@ void PlayerScreen::renderChat(int kitMode, const std::string& title, const std::
         }
 
         /* The log's lines up to the newest, or while a line is picked to
-         * reply to, the paused copy up to a few under it (chatWindowEnd). */
-        const bool paused = m_replySerial != 0;
+         * reply to, the paused copy up to a few under it (chatWindowEnd).
+         * A replay has nothing to reply to. */
+        const bool paused = !replay && m_replySerial != 0;
         const std::deque<twitch::ChatLine>& lines = paused ? m_pausedLines : view.log->lines();
-        const std::size_t end = chatWindowEnd(lines);
+        const std::size_t end = paused ? chatWindowEnd(lines) : lines.size();
         const unsigned long long endSerial = end > 0 ? lines[end - 1].serial : 0;
         const bool badgesKnown = !view.badges->empty();
         if (!m_chatSynced || view.log->revision() != m_chatRevision || badgesKnown != m_chatBadgesKnown ||
             endSerial != m_chatEndSerial) {
             m_chatSynced = false;
-            syncChatUrls(badgesKnown, lines, end);
+            syncChatUrls(*view.badges, badgesKnown, lines, end);
             m_chatRevision = view.log->revision();
             m_chatBadgesKnown = badgesKnown;
             m_chatEndSerial = endSerial;
@@ -1262,7 +1371,7 @@ void PlayerScreen::renderChat(int kitMode, const std::string& title, const std::
             out.reply_to = line.replyTo.c_str();
             out.reply_login = line.replyToLogin.c_str();
             out.mention = u.mention ? 1 : 0;
-            out.selected = (m_replySerial != 0 && line.serial == m_replySerial) ? 1 : 0;
+            out.selected = (paused && line.serial == m_replySerial) ? 1 : 0;
             for (std::size_t j = 0; j < line.segments.size(); ++j) {
                 evo_hui_twitch_chat_segment_t& o = m_chatSegments[seg++];
                 o.emote = (j < u.emotes.size() && !u.emotes[j].empty()) ? 1 : 0;
@@ -1291,9 +1400,14 @@ void PlayerScreen::renderChat(int kitMode, const std::string& title, const std::
         /* The side panel's header: the channel's display name. The launcher
          * titles a Twitch stream "<name> · <stream title>", or just "<name>"
          * when there is no title to show (evo_twitch_launcher.cpp,
-         * playerTitle). Reused, so no allocation once warm. */
+         * playerTitle). A video's title may be its own alone, so a replay
+         * takes the name the launcher has for its channel, else the login
+         * Twitch named. Reused, so no allocation once warm. */
         const std::size_t dot = title.find(" \xC2\xB7 ");
-        if (!title.empty())
+        const evo_twitch_now_playing_t* np = replay ? evo_twitch_now_playing() : nullptr;
+        if (replay)
+            m_chatChannel.assign(np && np->name[0] ? np->name : view.channel.c_str());
+        else if (!title.empty())
             m_chatChannel.assign(title, 0, dot);
         else
             m_chatChannel.assign(login);
@@ -1316,6 +1430,7 @@ void PlayerScreen::renderChat(int kitMode, const std::string& title, const std::
         }
         p.channel = m_chatChannel.c_str();
         p.paused = paused ? 1 : 0;
+        p.replay = replay ? 1 : 0;
         p.lines = n ? m_chatLines.data() : nullptr;
         p.line_count = static_cast<int>(n);
         switch (evo_twitch::settings().chatTextSize) {
@@ -1339,6 +1454,7 @@ void PlayerScreen::renderChat(int kitMode, const std::string& title, const std::
     (void)login;
     (void)width;
     (void)height;
+    (void)replay;
 #endif
 }
 

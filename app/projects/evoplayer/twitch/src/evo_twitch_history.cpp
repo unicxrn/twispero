@@ -2,16 +2,20 @@
 //
 // State lives in file-scope static storage, placement-new'd on first use and
 // never destroyed (as in evo_twitch_progress.cpp). The writer is a detached
-// worker per save: it owns a heap copy of the history and the two paths,
-// serializes the copy, writes the .tmp file (flushed to the disk), renames it
-// and clears g_writing. The main thread never starts a second one while
-// g_writing is set; it marks the save pending and history_frame() starts it
-// once the first is done. history_save_now() waits for it, then writes on
-// the calling thread.
+// worker per save: it owns a heap copy of the history and the paths,
+// serializes the copy, writes the file (evo_twitch_file.h), notes a failure in
+// g_write_failed and clears g_writing. The main thread never starts a second
+// one while g_writing is set; it marks the save pending and history_frame()
+// starts it once the first is done. history_save_now() waits for it, then
+// writes on the calling thread.
+//
+// A write that fails leaves the history dirty, so it is written again: by the
+// next change, by history_save_now(), or by history_frame() on its own after a
+// pause (1 s, doubling up to 30 s). The failure is logged once until a write
+// works again.
 
 #include "evo_twitch_history.h"
 
-#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -27,6 +31,7 @@
 #include "evo_boot_log.h"
 #include "evo_data_path.h"
 #include "evo_jailbreak.h"
+#include "evo_twitch_file.h"
 #include "twitch/history.hpp"
 
 namespace evo_twitch {
@@ -35,10 +40,13 @@ namespace {
 
 constexpr const char* kHistoryFile = "twitch_history.json";
 constexpr const char* kHistoryTmpFile = "twitch_history.json.tmp";
+constexpr const char* kHistoryOldFile = "twitch_history.json.old";
 // 30 channels and 8 searches of a few hundred bytes each; anything much
 // bigger isn't ours.
 constexpr size_t kMaxHistoryBytes = 256 * 1024;
 constexpr size_t kWriterStack = 256 * 1024;
+constexpr unsigned long long kRetryMs = 1000;  // the first pause before a failed write goes again
+constexpr unsigned long long kMaxRetryMs = 30000;
 
 struct State {
   twitch::WatchHistory history;
@@ -46,13 +54,18 @@ struct State {
   std::vector<std::string> searches;
   unsigned revision = 0;
   bool loaded = false;   // the file has been read (or tried) once
-  bool dirty = false;    // changed since the last write began
+  bool dirty = false;    // not on the disk yet: changed since the last write began, or that write failed
   bool pending = false;  // a save waits for the writer
+  bool inFlight = false; // the writer has a write whose outcome isn't taken yet
+  bool failing = false;  // the last write failed (logged once until one works)
+  unsigned long long retryAt = 0;  // datafile::nowMs(): history_frame() writes again then; 0 = not due
+  unsigned long long retryMs = kRetryMs;
 };
 
 alignas(State) unsigned char g_storage[sizeof(State)];
 State* g_state = nullptr;
 std::atomic<bool> g_writing{false};
+std::atomic<bool> g_write_failed{false};  // set by the writer before it clears g_writing
 
 State& rawState() noexcept {
   if (!g_state) g_state = new (g_storage) State();
@@ -74,27 +87,17 @@ void rebuild(State& s) {
   ++s.revision;
 }
 
-void readFile(const char* path, std::string& out) {
-  out.clear();
-  FILE* f = fopen(path, "rb");
-  if (!f) return;
-  char buf[4096];
-  size_t n;
-  while (out.size() < kMaxHistoryBytes && (n = fread(buf, 1, sizeof buf, f)) > 0) {
-    const size_t room = kMaxHistoryBytes - out.size();
-    out.append(buf, n < room ? n : room);
-  }
-  fclose(f);
-}
-
 // The state, with the file read first if that is due.
 State& state() noexcept {
   State& s = rawState();
   if (s.loaded || !evo_jailbreak_is_open()) return s;
   s.loaded = true;
   try {
+    // evo_data_path() reuses one buffer: each path is copied out in turn.
+    char oldPath[256];
+    snprintf(oldPath, sizeof oldPath, "%s", evo_data_path(kHistoryOldFile));
     std::string json;
-    readFile(evo_data_path(kHistoryFile), json);
+    datafile::read(evo_data_path(kHistoryFile), oldPath, json, kMaxHistoryBytes);
     twitch::WatchHistory fromFile = twitch::parseHistory(json);
     // Anything recorded before the sandbox opened is newer than the file.
     const std::vector<twitch::WatchedChannel>& early = s.history.channels();
@@ -120,8 +123,10 @@ long long unixNow() noexcept {
 
 struct WriteJob {
   twitch::WatchHistory history;  // a copy, serialized on the writer
+  bool quiet = false;            // a failure is already logged: don't log this one's details
   char tmpPath[256];
   char finalPath[256];
+  char oldPath[256];
 };
 
 // A job for the history as it is now, or nullptr when there is no memory.
@@ -135,59 +140,71 @@ WriteJob* makeJob(const State& s) noexcept {
     delete job;
     return nullptr;
   }
+  job->quiet = s.failing;
   // evo_data_path() reuses one buffer: each path is copied out in turn.
   snprintf(job->tmpPath, sizeof job->tmpPath, "%s", evo_data_path(kHistoryTmpFile));
   snprintf(job->finalPath, sizeof job->finalPath, "%s", evo_data_path(kHistoryFile));
+  snprintf(job->oldPath, sizeof job->oldPath, "%s", evo_data_path(kHistoryOldFile));
   return job;
 }
 
-// Serializes the job's history and writes it to the .tmp file, flushed to the
-// disk, then renames that over the old file: a crash or a power cut leaves
-// the old file or the new one. True when the new one is in place. Any thread.
+// Serializes the job's history and saves it (evo_twitch_file.h): a crash, a
+// power cut or a full disk leaves the old file or the new one. True when the
+// new one is in place. Any thread.
 bool writeJob(const WriteJob& job) noexcept {
   std::string text;
   try {
     text = twitch::serializeHistory(job.history);
   } catch (...) {
-    evo_log_warn("twitch: could not serialize the watch history");
+    if (!job.quiet) evo_log_warn("twitch: could not serialize the watch history");
     return false;
   }
-  FILE* f = fopen(job.tmpPath, "wb");
-  if (!f) {
-    evo_log_warn("twitch: could not open %s to save the watch history", job.tmpPath);
-    return false;
-  }
-  bool ok = fwrite(text.data(), 1, text.size(), f) == text.size() && fflush(f) == 0;
-  // A file system without fsync says EINVAL or ENOTSUP: nothing to do then.
-  if (ok && fsync(fileno(f)) != 0 && errno != EINVAL && errno != ENOTSUP)
-    evo_log_warn("twitch: fsync of %s failed (errno %d)", job.tmpPath, errno);
-  ok = fclose(f) == 0 && ok;
-  if (!ok) {
-    evo_log_warn("twitch: short write saving the watch history to %s", job.tmpPath);
-    remove(job.tmpPath);
-    return false;
-  }
-  if (rename(job.tmpPath, job.finalPath) == 0) return true;
-  // As evo_twitch_settings.cpp: drop the old file and try once more.
-  remove(job.finalPath);
-  if (rename(job.tmpPath, job.finalPath) == 0) return true;
-  evo_log_warn("twitch: could not move %s to %s", job.tmpPath, job.finalPath);
-  return false;
+  return datafile::save(job.tmpPath, job.finalPath, job.oldPath, text, "the watch history", job.quiet);
 }
 
 // The writer thread. Owns the job.
 void* writer(void* arg) {
   WriteJob* job = static_cast<WriteJob*>(arg);
-  writeJob(*job);
+  if (!writeJob(*job)) g_write_failed = true;
   delete job;
   g_writing = false;
   return nullptr;
 }
 
-// Starts the writer with the history as it is now. False when it didn't start.
+// After every write. A failed one leaves the history dirty, to be written
+// again by the next change, history_save_now(), or history_frame() once the
+// pause is over. Main thread.
+void outcome(State& s, bool ok) noexcept {
+  if (ok) {
+    if (s.failing) evo_log("twitch: saved the watch history after all");
+    s.failing = false;
+    s.retryAt = 0;
+    s.retryMs = kRetryMs;
+    return;
+  }
+  s.dirty = true;
+  if (!s.failing) evo_log_warn("twitch: the watch history isn't saved yet, trying again");
+  s.failing = true;
+  s.retryAt = datafile::nowMs() + s.retryMs;
+  s.retryMs = s.retryMs * 2 > kMaxRetryMs ? kMaxRetryMs : s.retryMs * 2;
+}
+
+// The outcome of the writer's last write, once it is done. Main thread.
+void collect(State& s) noexcept {
+  if (!s.inFlight || g_writing.load()) return;
+  s.inFlight = false;
+  outcome(s, !g_write_failed.exchange(false));
+}
+
+// Starts the writer with the history as it is now. False when it didn't
+// start: the history stays dirty, and is tried again after a pause.
 bool startWrite(State& s) {
+  collect(s);
   WriteJob* job = makeJob(s);
-  if (!job) return false;
+  if (!job) {
+    outcome(s, false);
+    return false;
+  }
   g_writing = true;
   pthread_attr_t attr;
   pthread_attr_init(&attr);
@@ -200,9 +217,12 @@ bool startWrite(State& s) {
     evo_log_warn("twitch: could not start the history writer (rc=%d)", rc);
     delete job;
     g_writing = false;
+    outcome(s, false);
     return false;
   }
   s.dirty = false;
+  s.inFlight = true;
+  s.retryAt = 0;
   return true;
 }
 
@@ -284,6 +304,7 @@ bool history_save_now() noexcept {
       evo_log_warn("twitch: the history writer is still busy after 3 s, not saving again");
       return false;
     }
+    collect(s);  // a write that failed is written here
     s.pending = false;
     if (!s.dirty || !evo_jailbreak_is_open()) return false;
     WriteJob* job = makeJob(s);
@@ -291,6 +312,7 @@ bool history_save_now() noexcept {
     s.dirty = false;
     const bool ok = writeJob(*job);
     delete job;
+    outcome(s, ok);
     return ok;
   } catch (...) {
     return false;
@@ -299,11 +321,17 @@ bool history_save_now() noexcept {
 
 void history_frame() noexcept {
   State& s = rawState();
+  collect(s);
   // A change made before the sandbox opened waits for the file's read (the
   // first ask once it is open) and is written then.
   if (s.dirty && !s.loaded && evo_jailbreak_is_open()) {
     state();
     s.pending = true;
+  }
+  // A write that failed goes again once its pause is over.
+  if (s.retryAt != 0 && datafile::nowMs() >= s.retryAt) {
+    s.retryAt = 0;
+    if (s.dirty) s.pending = true;
   }
   if (!s.pending || g_writing.load()) return;
   s.pending = false;

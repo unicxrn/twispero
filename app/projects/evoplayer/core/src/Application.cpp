@@ -55,6 +55,8 @@ extern "C" int perf_render_fps;
 #include "evo_twitch_clip.h"
 #include "evo_twitch_data.h"
 #include "evo_twitch_images.h"
+#include "evo_twitch_replay.h"
+#include "evo_twitch_update.h"
 #include "evo_hui_twitch.h"
 #include "pp_playback.h"
 #include "evo_playback.h"
@@ -450,6 +452,13 @@ bool Application::initScreens() {
     evo_twitch::chat_start();
     evo_twitch::auth_start();
     evo_twitch_launcher_start();
+    /* The update check asks the homebrew store about 20 s from now, once.
+     * The version goes in bare ("1.2.0"), without the start-up toast's "v". */
+    evo_twitch::update_start(about::kAppName,
+                             (EVO_PLAYER_VERSION[0] == 'v' || EVO_PLAYER_VERSION[0] == 'V')
+                                 ? &EVO_PLAYER_VERSION[1]
+                                 : EVO_PLAYER_VERSION,
+                             about::kTitleId, about::kContentVersion);
     return true;
 }
 
@@ -500,8 +509,8 @@ void Application::shutdown() {
     }
 
     /* Where a Twitch video was, written now: nothing runs after this to
-     * write it later (evo_twitch.h). Skipped while a start is still inside
-     * the controller. */
+     * write it later (evo_twitch.h). While a start is still inside the
+     * controller, the position is the one the last frame saw. */
     evo_twitch_launcher_save_progress();
     evo_boot_log_flush();
 
@@ -894,6 +903,7 @@ int Application::run() {
          * belong together until auth_frame() moves the login on. */
         evo_twitch::live_alerts_frame();
         evo_twitch::auth_frame();
+        evo_twitch::update_frame();
         {
             /* "Your Twitch login ran out. Log in again.", once, wherever
              * the user is. */
@@ -926,6 +936,10 @@ int Application::run() {
              * time. */
             else if (!evo_toast_visible() && evo_twitch::live_alerts_take(&notice, &detail))
                 toast(notice.c_str(), detail.c_str());
+            /* "Twispero 1.3.0 is out", once a run, when the update check
+             * found a newer release. */
+            else if (!evo_toast_visible() && evo_twitch::update_take_notice(&notice, &detail))
+                toast(notice.c_str(), detail.c_str());
         }
         {
             /* Chat follows the Twitch stream the player holds, the exit
@@ -945,6 +959,30 @@ int Application::run() {
                     channel = src->item_id.c_str();
             }
             evo_twitch::chat_frame(channel, evo_twitch::settings().thirdPartyEmotes);
+        }
+        {
+            /* A Twitch video's chat replay follows the video the player
+             * holds while chat is on, with its playhead while it plays or is
+             * paused (opening, a scrub or a seek under way say nothing sure
+             * of where it is, as for its saved progress in the launcher).
+             * Not read while the launcher's worker is inside
+             * startPlaybackSource(); those frames name no video, and the
+             * replay holds still, which also carries it over a quality
+             * switch (evo_twitch_replay.h). */
+            const char* video = nullptr;
+            double playhead = -1.0;
+            if (m_playbackController && !evo_twitch_launcher_busy() &&
+                evo_twitch::settings().chatMode != twitch::ChatMode::Off) {
+                const PlaybackSource* src = m_playbackController->currentSource();
+                if (src && evo_twitch::is_twitch_replay_source(src->provider, src->item_id,
+                                                               m_playbackController->isLiveSource())) {
+                    video = src->item_id.c_str();
+                    const PlaybackState state = m_playbackController->getPlaybackState();
+                    if (state == PlaybackState::Playing || state == PlaybackState::Paused)
+                        playhead = m_playbackController->getPositionSeconds();
+                }
+            }
+            evo_twitch::chat_replay_frame(video, playhead, evo_twitch::settings().thirdPartyEmotes);
         }
         evo_twitch::images_frame();
 
@@ -1325,9 +1363,10 @@ int Application::run() {
             bool new_frame = (current_pts != s_last_pts);
 
             /* Chat beside the video: the picture goes into the box left of
-             * the panel while a Twitch stream plays with chat in side mode,
-             * and over the whole screen otherwise. PlayerScreen::render asks
-             * the same question this frame (evo_twitch_chat_mode.h), so the
+             * the panel while a Twitch stream, or a video with its chat
+             * replay, plays with chat in side mode, and over the whole
+             * screen otherwise. PlayerScreen::render asks the same
+             * question this frame (evo_twitch_chat_mode.h), so the
              * panel and the picture agree. Every frame, before buffer_stale:
              * a change marks both buffers for a redraw, and the call costs
              * nothing when the box stays. While the launcher's worker is
@@ -1337,8 +1376,9 @@ int Application::run() {
                 if (!evo_twitch_launcher_busy()) {
                     const PlaybackSource* src =
                         m_playbackController ? m_playbackController->currentSource() : nullptr;
-                    const bool playing = src && evo_twitch::is_twitch_source(src->provider, src->item_id);
-                    g_chat_side_video = evo_twitch::chat_mode_drawn(playing) == twitch::ChatMode::Side;
+                    const bool panel = src && evo_twitch::has_chat_panel(src->provider, src->item_id,
+                                                                          m_playbackController->isLiveSource());
+                    g_chat_side_video = evo_twitch::chat_mode_drawn(panel) == twitch::ChatMode::Side;
                 }
                 float vx, vy, vw, vh;
                 evo_twitch::chat_video_box(g_chat_side_video ? twitch::ChatMode::Side : twitch::ChatMode::Off,

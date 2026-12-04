@@ -736,6 +736,7 @@ class TwitchFollowingScreen
         logged_out, /* how to log in */
         failed,     /* nothing to show and something failed */
         none,       /* the user follows nobody */
+        no_storage, /* the saved login can't be read: why, and nothing to press */
     };
     /* Where the two sections go for what set() handed over, page coordinates. */
     struct Layout
@@ -775,8 +776,13 @@ class TwitchFollowingScreen
     int cursor_ = 0;
     bool rail_focused_ = false;
     bool scope_missing_ = false;
+    std::string login_error_; /* with NO_STORAGE */
     std::string starting_;
     std::string counts_;     /* "3 live · 42 channels", "" until both lists are in */
+    /* login_error_ wrapped, again only when it or the fonts change. */
+    mutable const void *error_fonts_ = nullptr;
+    mutable std::string error_for_;
+    mutable std::vector<std::string> error_lines_;
     int counts_for_[2] = {-1, -1};
 
     float age_ = 0.0f;
@@ -832,6 +838,7 @@ class TwitchLoginScreen
     const std::string &expiry_text() const;
 
     int state_ = EVO_HUI_TWITCH_LOGIN_STARTING;
+    bool no_retry_ = false; /* the error has no "try again" */
     std::string code_, name_, login_, error_;
     std::uint32_t rev_ = 0; /* goes up whenever name_, login_ or error_ changes */
     int seconds_left_ = -1;
@@ -939,6 +946,7 @@ class TwitchChatScreen
     hui::gfx::Rect video_; /* on the canvas; w == 0 when not known */
     std::string channel_;
     bool paused_ = false; /* a line is picked to reply to: the header says chat is paused */
+    bool replay_ = false; /* a video's chat replay: the header says so */
     FittedText channel_fit_;
     std::vector<ChatLine> lines_; /* oldest first, as in the params */
     std::vector<ChatLine> merged_; /* set()'s scratch, kept for its capacity */

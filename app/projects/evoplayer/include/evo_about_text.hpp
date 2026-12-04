@@ -15,9 +15,9 @@
 #ifndef EVO_ABOUT_TEXT_HPP
 #define EVO_ABOUT_TEXT_HPP
 
-/* EVO_APP_NAME and EVO_TITLE_ID: the titleName and titleId in
- * sce_sys/param.json, written into this generated header by
- * tools/gen_identity.py. Rename the app there, not here. */
+/* EVO_APP_NAME, EVO_TITLE_ID and EVO_CONTENT_VERSION: the titleName,
+ * titleId and contentVersion in sce_sys/param.json, written into this
+ * generated header by tools/gen_identity.py. Rename the app there, not here. */
 #include "evo_identity.h"
 
 namespace evo::about
@@ -25,6 +25,8 @@ namespace evo::about
 
 inline constexpr const char *kAppName = EVO_APP_NAME;
 inline constexpr const char *kTitleId = EVO_TITLE_ID;
+/* What the homebrew store's entry is compared with (evo_twitch_update.h). */
+inline constexpr const char *kContentVersion = EVO_CONTENT_VERSION;
 inline constexpr const char *kBasedOn = "Based on EVO Player by sainsaji (GPL-3.0-or-later).";
 inline constexpr const char *kNotAffiliated = "Not affiliated with Twitch or Sony.";
 

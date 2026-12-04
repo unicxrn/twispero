@@ -367,6 +367,8 @@ int  evo_hui_render_twitch_channel(int width, int height);
 #define EVO_HUI_TWITCH_FOLLOWING_CHECKING   0   /* the saved login isn't read yet: skeletons */
 #define EVO_HUI_TWITCH_FOLLOWING_LOGGED_OUT 1   /* "Log in to see ...", Cross logs in */
 #define EVO_HUI_TWITCH_FOLLOWING_LOGGED_IN  2
+#define EVO_HUI_TWITCH_FOLLOWING_NO_STORAGE 3   /* the saved login can't be read (the sandbox is shut):
+                                                   login_error says what to do; nothing to press */
 
 /* Following: "Live now", the followed channels that are live as a grid of
  * stream cards four to a row (like a category), then "Offline", the others
@@ -389,6 +391,7 @@ typedef struct {
     int                    scope_missing;     /* 1: the login lacks the follows scope; the errors say to
                                                  log in again from Settings, Triangle can't help, and
                                                  Cross on the failed page opens Settings */
+    const char*            login_error;       /* with NO_STORAGE: the login service's sentence */
 } evo_hui_twitch_following_params_t;
 
 void evo_hui_update_twitch_following(const evo_hui_twitch_following_params_t* params);
@@ -400,7 +403,7 @@ int  evo_hui_render_twitch_following(int width, int height);
 #define EVO_HUI_TWITCH_LOGIN_STARTING 0   /* asking Twitch for a code: a spinner */
 #define EVO_HUI_TWITCH_LOGIN_WAITING  1   /* the code and the QR, until the user says yes */
 #define EVO_HUI_TWITCH_LOGIN_DONE     2   /* "Logged in as <name>" */
-#define EVO_HUI_TWITCH_LOGIN_ERROR    3   /* error says why; Cross tries again */
+#define EVO_HUI_TWITCH_LOGIN_ERROR    3   /* error says why; Cross tries again unless no_retry */
 #define EVO_HUI_TWITCH_LOGIN_CHECKING 4   /* the saved login isn't read yet: no code asked for */
 
 /* The login screen, full screen with no rail: the steps and the code on the
@@ -415,6 +418,7 @@ typedef struct {
     const char*          name;           /* display name, when done */
     const char*          login;          /* shown instead when the fonts can't draw the name */
     const char*          error;          /* a plain sentence, when it failed */
+    int                  no_retry;       /* with ERROR: Cross can't help, so no "try again" (Circle still goes back) */
 } evo_hui_twitch_login_params_t;
 
 void evo_hui_update_twitch_login(const evo_hui_twitch_login_params_t* params);
@@ -480,6 +484,8 @@ typedef struct {
     int                                text_size;  /* EVO_HUI_TWITCH_CHAT_TEXT_* */
     int                                paused;     /* 1: a line is picked to reply to and chat holds
                                                       still; the side panel's header says so */
+    int                                replay;     /* 1: a video's chat replay, not live chat: the side
+                                                      panel's header says so */
 } evo_hui_twitch_chat_params_t;
 
 void evo_hui_twitch_chat_update(const evo_hui_twitch_chat_params_t* p);

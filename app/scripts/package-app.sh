@@ -170,6 +170,14 @@ fm = v.get("kernel", {}).get("flexibleMemorySize")
 if fm is not None and (isinstance(fm, bool) or not isinstance(fm, int)
                        or not 2097152 <= fm <= 1073741824 or fm % 2097152):
     raise SystemExit("kernel.flexibleMemorySize must be a 2 MiB multiple in 2097152..1073741824")
+# VRR stays off. The player flips only when a new video frame arrives, so under
+# VRR a 120 Hz TV refreshes at the stream's uneven rate and flickers (Twispero
+# issue #4). 0x1C0000 is the "VRR disabled" set (bits 19-21, as Gran Turismo 7
+# ships it); it also blocks the system's "apply VRR to unsupported games".
+# 0x80000 alone means "has a 120 Hz mode that needs VRR".
+a3 = v.get("attribute3", 0)
+if isinstance(a3, bool) or not isinstance(a3, int) or a3 & 0x1C0000 != 0x1C0000:
+    raise SystemExit("attribute3 must keep the VRR-off bits 0x1C0000 (see issue #4)")
 lp = v.get("localizedParameters", {})
 if not lp.get(lp.get("defaultLanguage",""), {}).get("titleName","").strip():
     raise SystemExit("default-language titleName is empty")

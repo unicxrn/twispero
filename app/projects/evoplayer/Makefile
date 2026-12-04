@@ -194,6 +194,7 @@ TWITCH_CORE_SRCS := \
     chat.cpp \
     login.cpp \
     videos.cpp \
+    chat_replay.cpp \
     stream_websocket.cpp \
     chat_log.cpp \
     third_party_emotes.cpp \
@@ -204,7 +205,8 @@ TWITCH_CORE_SRCS := \
     notify.cpp \
     auth.cpp \
     helix.cpp \
-    qr.cpp
+    qr.cpp \
+    update.cpp
 TWITCH_CORE_OBJS := $(addprefix twitch/obj/core_,$(TWITCH_CORE_SRCS:.cpp=.o))
 
 # JSON_NO_IO plus the filesystem switches keep the vendored nlohmann header
@@ -226,9 +228,9 @@ TWITCH_CORE_OBJS += twitch/obj/core_qrcodegen.o
 
 # Twitch module (stage 2 task 7): the EVO side of the core - the HTTP adapter
 # on evo_net, the boot self-test, the launcher, the data service, the image
-# service, the chat service (and its sender), the clip maker, the login
-# service, the videos' watch progress, the watch history and the go-live
-# notifications.
+# service, the chat service (and its sender), a video's chat replay, the clip
+# maker, the login service, the videos' watch progress, the watch history,
+# the go-live notifications and the update check.
 # Same flags as the core plus its own headers; objects next to the core's in
 # twitch/obj. twitch/tests/ is host-only and never built here.
 TWITCH_MOD_SRCS := \
@@ -244,8 +246,10 @@ TWITCH_MOD_SRCS := \
     twitch/src/evo_twitch_alerts.cpp \
     twitch/src/evo_twitch_chat.cpp \
     twitch/src/evo_twitch_chat_send.cpp \
+    twitch/src/evo_twitch_replay.cpp \
     twitch/src/evo_twitch_clip.cpp \
-    twitch/src/evo_twitch_auth.cpp
+    twitch/src/evo_twitch_auth.cpp \
+    twitch/src/evo_twitch_update.cpp
 TWITCH_MOD_OBJS := $(patsubst twitch/src/%.cpp,twitch/obj/mod_%.o,$(TWITCH_MOD_SRCS))
 
 twitch/obj/mod_%.o: twitch/src/%.cpp
@@ -268,6 +272,8 @@ core/src/screens/TwitchSearchScreen.o: CXXFLAGS += -Itwitch/include
 core/src/screens/TwitchChannelScreen.o: CXXFLAGS += -Itwitch/include
 # The quality picker lists the launcher's qualities and asks it to switch.
 core/src/screens/AudioTrackPickerScreen.o: CXXFLAGS += -Itwitch/include
+# About says when the update check found a newer release.
+core/src/screens/AboutSupportScreen.o: CXXFLAGS += -Itwitch/include
 src/evo_usb_remote.o: CFLAGS += -Itwitch/include
 # Application.cpp pumps the chat service and the player draws chat: their
 # headers name the core's chat types (twitch/chat_log.hpp, twitch/badges.hpp,

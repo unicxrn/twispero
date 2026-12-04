@@ -159,7 +159,9 @@ bool TwitchFollowingScreen::handleInput(uint32_t pressed, uint32_t held, uint32_
         /* Nothing to move between: Cross logs in, Left opens the rail. */
         if (pressed & PadButtons::Cross) {
             if (evo_twitch::auth_view().state == AuthState::Unknown) {
-                /* The saved login isn't read yet: it may well be there. */
+                /* The saved login isn't read yet: it may well be there. Or
+                 * it can't be read at all (storageLocked), and the page says
+                 * why; logging in can't work then either. */
                 evo_feedback(EVO_FB_BOUNDARY);
             } else if (auto sm = Application::getInstance().getScreenManager()) {
                 evo_feedback(EVO_FB_OPEN);
@@ -255,7 +257,8 @@ void TwitchFollowingScreen::render(uint32_t* framebuffer, int width, int height)
     }
     const auto& live = evo_twitch::followed_live();
     const auto& channels = evo_twitch::followed_channels();
-    const AuthState auth = evo_twitch::auth_view().state;
+    const evo_twitch::AuthView& view = evo_twitch::auth_view();
+    const AuthState auth = view.state;
     const bool in = !m_userId.empty();
     if (in) {
         /* One toast per outage: both lists fail for one reason. */
@@ -271,9 +274,16 @@ void TwitchFollowingScreen::render(uint32_t* framebuffer, int width, int height)
 
     static evo_hui_twitch_following_params_t p;
     std::memset(&p, 0, sizeof(p));
-    p.login_state = in ? EVO_HUI_TWITCH_FOLLOWING_LOGGED_IN
-                       : auth == AuthState::Unknown ? EVO_HUI_TWITCH_FOLLOWING_CHECKING
-                                                    : EVO_HUI_TWITCH_FOLLOWING_LOGGED_OUT;
+    /* The saved login isn't read yet: skeletons. When it can't be read
+     * because the sandbox never opened, the login service's sentence
+     * instead of skeletons for ever. */
+    if (in)
+        p.login_state = EVO_HUI_TWITCH_FOLLOWING_LOGGED_IN;
+    else if (auth != AuthState::Unknown)
+        p.login_state = EVO_HUI_TWITCH_FOLLOWING_LOGGED_OUT;
+    else
+        p.login_state = view.storageLocked ? EVO_HUI_TWITCH_FOLLOWING_NO_STORAGE : EVO_HUI_TWITCH_FOLLOWING_CHECKING;
+    p.login_error = view.error.c_str();
     p.live_status = in ? twitch_screen::status(live.status) : EVO_HUI_TWITCH_LOADING;
     p.live_error = live.error.c_str();
     p.channels_status = in ? twitch_screen::status(channels.status) : EVO_HUI_TWITCH_LOADING;
