@@ -6,7 +6,7 @@ What changed in each release of Twispero. The newest is at the top.
 
 ### Changed
 
-- PS5 display metadata now advertises HFR with `0x40` and leaves `0x80000` unset. Community PS5 hardware observations associate `0x80040` with 1080p/120 Hz output on some displays even when the app selects 4K/59.94 Hz; the meaning of `0x80000` remains undocumented, and this change needs confirmation on affected hardware.
+- Removed the undocumented `0x80000` bit from PS5 display metadata while retaining the HFR bit `0x40`. A tester reported that this stopped flickering on their PS5 connected to a 120 Hz TV.
 
 ## 1.1.0
 
