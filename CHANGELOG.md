@@ -2,7 +2,7 @@
 
 What changed in each release of Twispero. The newest is at the top.
 
-## 1.2.0 (beta 1)
+## 1.2.0
 
 Chat replay and chapters on past broadcasts, an update check, and fixes for flickering on 120 Hz TVs and for channel video lists that stopped at 30.
 

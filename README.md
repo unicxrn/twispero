@@ -22,11 +22,11 @@
 ## What it does
 
 - Live streams, past broadcasts, highlights, uploads and clips, decoded by the PS5's own hardware.
-- Chat next to the video, over it, or turned off, with emotes, badges and name colours. 7TV, BetterTTV and FrankerFaceZ emotes show up too. Logged in, you can reply to a message.
+- Chat next to the video, over it, or turned off, with emotes, badges and name colours. 7TV, BetterTTV and FrankerFaceZ emotes show up too. Logged in, you can reply to a message. Past broadcasts and highlights replay their chat in step with the video.
 - Home, Browse, categories, Search (it remembers your last 8 searches) and channel pages with the schedule, videos and clips. Home's top stream plays live, without sound, at the top of the page.
 - A stream language filter for Home's popular streams and each category's live streams.
 - Any quality the stream offers, from source down to audio only.
-- A timeline for videos and clips, and videos pick up where you left off.
+- A timeline for videos and clips, and videos pick up where you left off. A past broadcast that changed games has chapters, so you can jump to a game.
 - Log in with a QR code to see the channels you follow, get a note when one goes live, chat, and make clips.
 - It doesn't need PSN.
 
@@ -95,15 +95,16 @@ In the player:
 | Triangle | Send a chat message (logged in) |
 | L1, then Up and Down | Pause chat and pick a message, then L1 again to reply to it (logged in) |
 | Square | Clip the last moments of a live stream, then scan the QR code to see it (logged in) |
+| L1 in a video | List its chapters and jump to one, if it has any |
 | Left and Right | Skip 10 seconds in videos and clips; hold to scrub |
 | Circle | Back, then Stop to leave the player |
 
-Settings has three pages. Twitch has your account, the default quality, where chat goes, the chat text size, third-party emotes, live notifications and the live preview on Home. Controls & sound has the keyboard (the PS5's own or the app's), navigation sounds and the controller light. System has Clear history, About and Quit.
+Settings has three pages. Twitch has your account, the default quality, where chat goes, the chat text size, third-party emotes, live notifications, the live preview on Home and the update check. Controls & sound has the keyboard (the PS5's own or the app's), navigation sounds and the controller light. System has Clear history, About and Quit.
 
 ## What it can't do
 
 - Claim channel points, or follow and unfollow channels. Twitch only allows that in its own apps.
-- Play the chat replay of past broadcasts.
+- Load more than a channel's latest 100 videos or clips. Twitch no longer lets apps load the next page.
 - Deal with ads. Live streams are requested the way an embedded player asks for them, which has come back without ads so far. If Twitch does play an ad, the picture can freeze until the stream comes back.
 - Draw emoji or Chinese, Japanese and Korean characters. The fonts cover Western and Central European Latin, Greek and Russian Cyrillic, and other characters in names and titles are left out instead of showing as boxes.
 
@@ -112,7 +113,7 @@ Settings has three pages. Twitch has your account, the default quality, where ch
 - Everything the app keeps stays on the console, in `/data/ps5twitch`: your settings, watch history, recent searches, how far you got in each video, and your login.
 - The login is `/data/ps5twitch/auth.json`. It holds the tokens Twitch hands out for the app, never your password, and logging out deletes it. The jailbreak's FTP server has no password, though, so anyone who can reach the console on your network can read that file. Don't leave the console open to a network you don't trust.
 - The app talks to Twitch. To show 7TV, BetterTTV and FrankerFaceZ emotes it also sends the channel's ID to those three services; Settings can turn that off.
-- The app has no telemetry, analytics or update check.
+- The app has no telemetry or analytics. Once per launch it asks ProsperoStore (prosperostore.net) whether a newer version is out; the request carries only the app's name and version. Settings can turn that off.
 - With a USB stick plugged in, the app writes a diagnostic log to `/mnt/usb0/evo.log` and serves the same log on your local network, on port 9780, while it runs. The log leaves out your tokens and the messages you send.
 
 ## Building from source
